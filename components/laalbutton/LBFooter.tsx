@@ -68,6 +68,7 @@ export function LBFooter() {
             <p className="text-[#c8a882] text-xs font-bold uppercase tracking-widest mb-4">The App</p>
             <ul className="space-y-2 text-sm">
               <li><Link href="/laalbutton/about" className="hover:text-[#f5a623] transition-colors">About</Link></li>
+              <li><Link href="/laalbutton/creator-projects" className="hover:text-[#f5a623] transition-colors">Creator Projects</Link></li>
               <li><Link href="/promotions" className="hover:text-[#f5a623] transition-colors">Promotions</Link></li>
               <li><Link href="/download" className="hover:text-[#f5a623] transition-colors">Get the app</Link></li>
               <li><Link href="/signup" className="hover:text-[#f5a623] transition-colors">Create Account</Link></li>

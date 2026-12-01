@@ -327,6 +327,12 @@ export function LBHeader() {
           >
             About
           </Link>
+          <Link
+            href="/laalbutton/creator-projects"
+            className={`px-3 py-1.5 text-sm font-medium transition-colors rounded-md whitespace-nowrap ${linkClass(isPathActive(pathname, '/laalbutton/creator-projects'))}`}
+          >
+            Creator Projects
+          </Link>
 
           <DesktopDropdown
             label="Networking"
@@ -396,6 +402,13 @@ export function LBHeader() {
             className={`block px-3 py-2 text-sm font-medium transition-colors rounded-md ${linkClass(isPathActive(pathname, '/laalbutton/about'))}`}
           >
             About
+          </Link>
+          <Link
+            href="/laalbutton/creator-projects"
+            onClick={() => setMenuOpen(false)}
+            className={`block px-3 py-2 text-sm font-medium transition-colors rounded-md ${linkClass(isPathActive(pathname, '/laalbutton/creator-projects'))}`}
+          >
+            Creator Projects
           </Link>
 
           <div>
