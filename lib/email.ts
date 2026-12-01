@@ -30,12 +30,13 @@ type EmailData = {
   subject: string
   html: string
   attachments?: EmailAttachment[]
+  replyTo?: string
 }
 
 /**
  * Send an email using Resend API
  */
-export async function sendEmail({ to, subject, html, attachments }: EmailData): Promise<boolean> {
+export async function sendEmail({ to, subject, html, attachments, replyTo }: EmailData): Promise<boolean> {
   const resendApiKey = process.env.RESEND_API_KEY
   const fromEmail = process.env.RESEND_FROM_EMAIL || 'noreply@laalbutton.com'
 
@@ -56,6 +57,7 @@ export async function sendEmail({ to, subject, html, attachments }: EmailData): 
         to: [to],
         subject,
         html,
+        ...(replyTo ? { reply_to: replyTo } : {}),
         ...(attachments?.length
           ? {
               attachments: attachments.map((a) => ({

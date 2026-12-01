@@ -1,5 +1,6 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
+import { CreatorProjectProposalForm } from '@/components/laalbutton/CreatorProjectProposalForm'
 import { LB_MEDIA } from '@/lib/laalbutton/media'
 
 export const revalidate = 3600
@@ -19,8 +20,7 @@ export const metadata: Metadata = {
 
 const serif = { fontFamily: "'DM Serif Display', Georgia, serif" } as const
 
-const PROPOSAL_EMAIL = 'events@laalbutton.com'
-const PROPOSAL_MAILTO = `mailto:${PROPOSAL_EMAIL}`
+const PROPOSAL_FORM_HREF = '#proposal-form'
 
 const NAV = [
   { id: 'overview', label: 'Program Overview' },
@@ -200,7 +200,7 @@ export default function CreatorProjectsPage() {
             </p>
             <div className="flex flex-col sm:flex-row gap-3">
               <a
-                href={PROPOSAL_MAILTO}
+                href={PROPOSAL_FORM_HREF}
                 className="inline-flex items-center justify-center px-6 py-3 rounded-xl bg-[#c41e3a] text-white font-bold text-sm hover:bg-[#a01830] transition-colors"
               >
                 Submit a project proposal
@@ -404,33 +404,12 @@ export default function CreatorProjectsPage() {
           ))}
         </ol>
 
-        <div
-          id="proposal-form"
-          className="max-w-3xl rounded-2xl border border-[#c41e3a]/40 bg-[#1a0e07] p-6 md:p-8 scroll-mt-28"
-        >
-          <p className="text-[#f5a623] text-xs font-bold uppercase tracking-widest mb-2">
-            Proposal form
-          </p>
-          <h3 className="text-2xl font-black text-[#e8d9c4] mb-3" style={serif}>
-            Submit a project proposal
-          </h3>
-          <p className="text-sm text-[#c8a882] leading-relaxed mb-3">
-            An online proposal form is not available yet. Email your proposal to{' '}
-            <a href={PROPOSAL_MAILTO} className="font-semibold text-[#f5a623] underline underline-offset-2">
-              {PROPOSAL_EMAIL}
-            </a>{' '}
-            and include every item in the list above.
-          </p>
-          <p className="text-sm text-[#8a6a4a] leading-relaxed mb-6">
+        <div id="proposal-form" className="max-w-3xl scroll-mt-28">
+          <CreatorProjectProposalForm />
+          <p className="mt-4 text-sm text-[#8a6a4a] leading-relaxed">
             Questions or proposals: contact Laal Button through its official website or designated
             program contact.
           </p>
-          <a
-            href={PROPOSAL_MAILTO}
-            className="inline-flex items-center justify-center px-6 py-3 rounded-xl bg-[#c41e3a] text-white font-bold text-sm hover:bg-[#a01830] transition-colors"
-          >
-            Submit a project proposal
-          </a>
         </div>
 
         <aside className="max-w-3xl mt-6 rounded-2xl border border-[#3a2a18] bg-[#120c06] p-6">
