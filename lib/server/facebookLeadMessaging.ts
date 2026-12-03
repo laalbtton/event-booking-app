@@ -105,9 +105,9 @@ export async function sendLeadWelcomeEmail(input: {
   }
 }
 
-export async function sendLeadWelcomeSms(input: {
+async function sendTwilioSms(input: {
   phone: string
-  name: string
+  body: string
   idempotencyKey: string
 }): Promise<{ ok: true } | { ok: false; error: string }> {
   const accountSid = process.env.TWILIO_ACCOUNT_SID
@@ -118,10 +118,9 @@ export async function sendLeadWelcomeSms(input: {
     return { ok: false, error: 'Twilio environment variables are not configured' }
   }
 
-  const firstName = input.name.trim().split(/\s+/)[0] || 'there'
   const form = new URLSearchParams({
     To: input.phone,
-    Body: `Hi ${firstName}! Welcome to One Mic Stand 🎤 We’ll keep you posted about upcoming comedy shows. ${getSiteUrl()}/brampton Reply STOP to opt out.`,
+    Body: input.body,
   })
   if (messagingServiceSid) form.set('MessagingServiceSid', messagingServiceSid)
   else form.set('From', from!)
@@ -144,4 +143,33 @@ export async function sendLeadWelcomeSms(input: {
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : 'Unknown SMS error' }
   }
+}
+
+function smsFirstName(name: string): string {
+  return name.trim().split(/\s+/)[0] || 'there'
+}
+
+export async function sendLeadWelcomeSms(input: {
+  phone: string
+  name: string
+  idempotencyKey: string
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const firstName = smsFirstName(input.name)
+  return sendTwilioSms({
+    phone: input.phone,
+    idempotencyKey: input.idempotencyKey,
+    body: `Hi ${firstName}! Welcome to One Mic Stand 🎤 We’ll keep you posted about upcoming comedy shows. ${getSiteUrl()}/brampton Reply STOP to opt out.`,
+  })
+}
+
+export async function sendBramptonSignupWelcomeSms(input: {
+  phone: string
+  name: string
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const firstName = smsFirstName(input.name)
+  return sendTwilioSms({
+    phone: input.phone,
+    idempotencyKey: `brampton-signup-welcome-${input.phone}`,
+    body: `Hi ${firstName}! Welcome to Laal Button. We'll send you updates about our shows here, Wednesdays are our Free shows and Weekends are paid shows. This link has all upcoming show details: ${getSiteUrl()}/brampton Reply STOP to opt out.`,
+  })
 }

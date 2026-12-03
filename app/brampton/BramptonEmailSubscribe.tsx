@@ -38,7 +38,7 @@ export function BramptonEmailSubscribe() {
         <p className="text-lg font-bold text-yellow-300">You’re on the list.</p>
         <p className="mt-1 text-sm text-stone-300">
           We’ll email you when this week’s Brampton shows are posted
-          {phone.trim() ? ', and text you the Tuesday reminder.' : '.'}
+          {phone.trim() ? ', and text you a welcome plus the Tuesday reminder.' : '.'}
         </p>
       </div>
     )
@@ -96,7 +96,7 @@ export function BramptonEmailSubscribe() {
         {status === 'saving' ? 'Subscribing…' : 'Keep me posted'}
       </button>
       <p className="text-center text-xs text-stone-500">
-        No account needed. Add a phone to get the Tuesday text for Wednesday’s free show. Reply STOP to opt out. Want credits too?{' '}
+        No account needed. Add a phone and we’ll text a welcome now, then the Tuesday reminder. Reply STOP to opt out. Want credits too?{' '}
         <a href="/brampton-comedy-insider" className="text-yellow-400 underline hover:text-yellow-300">
           Join Brampton Comedy Insider
         </a>

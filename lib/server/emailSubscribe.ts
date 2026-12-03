@@ -1,5 +1,6 @@
 import { isPlausiblePhone, normalizePhone } from '@/lib/crm'
 import { isValidEmail, normalizeEmail } from '@/lib/foundingMembers'
+import { sendBramptonSignupWelcomeSms } from '@/lib/server/facebookLeadMessaging'
 import { upsertContact } from '@/lib/server/resendAudience'
 import { getAdminClient } from '@/lib/server/supabaseAdmin'
 
@@ -32,7 +33,7 @@ export async function subscribeEmailUpdates(input: {
 
   const { data: existing } = await supabase
     .from('founding_members')
-    .select('id, first_name, email_updates_opt_in, source')
+    .select('id, first_name, email_updates_opt_in, source, phone, sms_updates_opt_in')
     .eq('email', email)
     .maybeSingle()
 
@@ -74,6 +75,25 @@ export async function subscribeEmailUpdates(input: {
   }
 
   await upsertContact(email, firstName || existing?.first_name || null)
+
+  const alreadyOnSmsList =
+    Boolean(existing?.sms_updates_opt_in) && existing?.phone === phone
+  if (phone && !alreadyOnSmsList) {
+    const { data: suppression, error: suppressionError } = await supabase
+      .from('sms_suppressions')
+      .select('opted_out')
+      .eq('phone', phone)
+      .maybeSingle()
+    if (suppressionError) {
+      console.error('[brampton/subscribe] suppression check', suppressionError.message)
+    } else if (!suppression?.opted_out) {
+      const sms = await sendBramptonSignupWelcomeSms({
+        phone,
+        name: firstName || existing?.first_name || '',
+      })
+      if (!sms.ok) console.error('[brampton/subscribe] welcome sms', sms.error)
+    }
+  }
 
   return {
     ok: true,
