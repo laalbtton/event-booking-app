@@ -474,6 +474,7 @@ export type FoundingMember = {
   signup_completed: boolean
   preferences_completed: boolean
   email_updates_opt_in: boolean
+  sms_updates_opt_in: boolean
   whatsapp_updates_opt_in: boolean
   app_account_activated: boolean
   total_credits_earned: number

@@ -105,9 +105,9 @@ export default async function BramptonThisWeekPage({
           id="email-updates"
           className="scroll-mt-24 rounded-xl border border-white/10 bg-white/5 px-5 py-6 sm:px-6"
         >
-          <h2 className="text-lg font-bold text-white">Email me the lineup</h2>
+          <h2 className="text-lg font-bold text-white">Get the Brampton lineup</h2>
           <p className="mt-1 text-sm text-stone-400">
-            This week’s Brampton open mics and variety shows, in your inbox. No account needed.
+            Email for this week’s shows. Add a phone if you also want the Tuesday reminder text.
           </p>
           <div className="mt-4 max-w-lg">
             <BramptonEmailSubscribe />

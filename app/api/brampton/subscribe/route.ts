@@ -11,6 +11,7 @@ export async function POST(request: NextRequest) {
     const result = await subscribeEmailUpdates({
       firstName: body?.firstName,
       email: body?.email,
+      phone: body?.phone,
     })
 
     if (!result.ok) {

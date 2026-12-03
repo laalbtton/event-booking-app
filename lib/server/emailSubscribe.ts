@@ -1,10 +1,15 @@
+import { isPlausiblePhone, normalizePhone } from '@/lib/crm'
 import { isValidEmail, normalizeEmail } from '@/lib/foundingMembers'
 import { upsertContact } from '@/lib/server/resendAudience'
 import { getAdminClient } from '@/lib/server/supabaseAdmin'
 
+const SMS_CONSENT =
+  'Text me the Tuesday reminder for the Wednesday Brampton show. Reply STOP to opt out.'
+
 export async function subscribeEmailUpdates(input: {
   firstName?: string
   email?: string
+  phone?: string
 }): Promise<{ ok: true; alreadySubscribed: boolean } | { ok: false; error: string; status: number }> {
   const supabase = getAdminClient()
   if (!supabase) {
@@ -19,12 +24,26 @@ export async function subscribeEmailUpdates(input: {
   }
 
   const email = normalizeEmail(emailRaw)
+  const phoneRaw = typeof input.phone === 'string' ? input.phone : ''
+  const phone = normalizePhone(phoneRaw)
+  if (phoneRaw.trim() && (!phone || !isPlausiblePhone(phone))) {
+    return { ok: false, error: 'Enter a valid phone number or leave it blank', status: 400 }
+  }
 
   const { data: existing } = await supabase
     .from('founding_members')
-    .select('id, first_name, email_updates_opt_in')
+    .select('id, first_name, email_updates_opt_in, source')
     .eq('email', email)
     .maybeSingle()
+
+  const smsFields = phone
+    ? {
+        phone,
+        sms_updates_opt_in: true,
+        consent_text: SMS_CONSENT,
+        consent_recorded_at: new Date().toISOString(),
+      }
+    : {}
 
   if (existing) {
     const { error } = await supabase
@@ -32,6 +51,8 @@ export async function subscribeEmailUpdates(input: {
       .update({
         email_updates_opt_in: true,
         first_name: existing.first_name || firstName || existing.first_name,
+        source: existing.source || 'brampton_email',
+        ...smsFields,
       })
       .eq('id', existing.id)
 
@@ -43,6 +64,8 @@ export async function subscribeEmailUpdates(input: {
       email,
       first_name: firstName || null,
       email_updates_opt_in: true,
+      source: 'brampton_email',
+      ...smsFields,
     })
 
     if (error) {

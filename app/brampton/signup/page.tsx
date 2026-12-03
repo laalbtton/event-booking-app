@@ -25,10 +25,10 @@ export default function BramptonEmailSignupPage() {
         <div className="rounded-2xl border border-white/10 bg-white/5 px-5 py-8 sm:px-7">
           <BramptonMicStoolLogo className="mb-5" />
           <h1 className="text-center text-3xl font-extrabold tracking-tight text-white">
-            Email me the <span className="text-yellow-400">lineup</span>
+            Get the Brampton <span className="text-yellow-400">lineup</span>
           </h1>
           <p className="mx-auto mt-3 max-w-sm text-center text-sm text-stone-400">
-            This week’s Brampton open mics and variety shows, in your inbox. No account needed.
+            Email for this week’s shows. Add a phone if you also want the Tuesday reminder text.
           </p>
           <p className="mt-2 text-center text-xs text-stone-500">app.laalbutton.com/brampton/signup</p>
           <div className="mt-6">
