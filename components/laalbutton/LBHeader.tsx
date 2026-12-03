@@ -39,10 +39,10 @@ const THEATRE_ITEMS: NavItem[] = [
   { type: 'link', label: 'Satrang', href: 'https://laalbutton.com/satrang', external: true },
 ]
 
-const COMEDY_ITEMS: NavItem[] = [
+const SHOWS_ITEMS: NavItem[] = [
   {
     type: 'group',
-    label: 'Punjabi',
+    label: 'Punjabi Comedy',
     children: [
       { type: 'link', label: 'Punjabis in Tech', href: PIT },
       { type: 'link', label: 'Brampton Open Mic', href: BRAMPTON_MIC },
@@ -50,25 +50,30 @@ const COMEDY_ITEMS: NavItem[] = [
   },
   {
     type: 'group',
-    label: 'Hindi',
+    label: 'Hindi Comedy',
     children: [
       { type: 'link', label: 'Roti Kapda Aur Comedy', href: '/laalbutton/roti-kapda-aur-comedy' },
     ],
   },
   {
     type: 'group',
-    label: 'English',
+    label: 'English Comedy',
     children: [
       { type: 'link', label: 'Immigrants With Attitude', href: '/laalbutton/immigrants-with-attitude' },
     ],
   },
   {
     type: 'group',
-    label: 'Open Mics',
+    label: 'Comedy Open Mics',
     children: [
       { type: 'link', label: 'Brampton Open Mic', href: BRAMPTON_MIC },
       { type: 'link', label: 'Toronto Open Mic', href: TORONTO_MIC },
     ],
+  },
+  {
+    type: 'group',
+    label: 'Networking',
+    children: NETWORKING_ITEMS,
   },
 ]
 
@@ -102,7 +107,7 @@ function DesktopFlyout({
   return (
     <div
       className={`rounded-lg border border-[#2a1a0e] bg-[#0d0a07] py-1 shadow-xl shadow-black/40 ${
-        depth === 0 ? 'min-w-[12.5rem]' : 'min-w-[14rem]'
+        depth === 0 ? 'min-w-[14rem]' : 'min-w-[14rem]'
       }`}
     >
       {items.map((item) => {
@@ -303,9 +308,9 @@ export function LBHeader() {
     setMobileOpenKey(null)
   }, [pathname])
 
-  const networkingActive = groupHasActive(pathname, NETWORKING_ITEMS)
-  const comedyActive = groupHasActive(pathname, COMEDY_ITEMS)
+  const showsActive = groupHasActive(pathname, SHOWS_ITEMS)
   const workshopsActive = pathname.startsWith(WORKSHOPS_HREF)
+  const creatorProjectsActive = isPathActive(pathname, '/laalbutton/creator-projects')
 
   return (
     <header className="sticky top-0 z-50 w-full border-b border-[#2a1a0e] bg-[#0d0a07]/95 backdrop-blur">
@@ -329,23 +334,19 @@ export function LBHeader() {
           </Link>
           <Link
             href="/laalbutton/creator-projects"
-            className={`px-3 py-1.5 text-sm font-medium transition-colors rounded-md whitespace-nowrap ${linkClass(isPathActive(pathname, '/laalbutton/creator-projects'))}`}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium transition-colors rounded-md whitespace-nowrap ${linkClass(creatorProjectsActive)}`}
           >
             Creator Projects
+            <span className="rounded-full bg-[#c41e3a] px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-white">
+              New
+            </span>
           </Link>
 
           <DesktopDropdown
-            label="Networking"
-            items={NETWORKING_ITEMS}
+            label="Shows"
+            items={SHOWS_ITEMS}
             pathname={pathname}
-            active={networkingActive}
-          />
-
-          <DesktopDropdown
-            label="Comedy"
-            items={COMEDY_ITEMS}
-            pathname={pathname}
-            active={comedyActive}
+            active={showsActive}
           />
 
           <DesktopDropdown
@@ -361,13 +362,6 @@ export function LBHeader() {
             pathname={pathname}
             active={false}
           />
-
-          <Link
-            href="/promotions"
-            className={`px-3 py-1.5 text-sm font-medium transition-colors rounded-md ${linkClass(pathname.startsWith('/promotions'))}`}
-          >
-            Promotions
-          </Link>
         </nav>
 
         <div className="flex items-center gap-3">
@@ -406,67 +400,40 @@ export function LBHeader() {
           <Link
             href="/laalbutton/creator-projects"
             onClick={() => setMenuOpen(false)}
-            className={`block px-3 py-2 text-sm font-medium transition-colors rounded-md ${linkClass(isPathActive(pathname, '/laalbutton/creator-projects'))}`}
+            className={`flex items-center gap-2 px-3 py-2 text-sm font-medium transition-colors rounded-md ${linkClass(creatorProjectsActive)}`}
           >
             Creator Projects
+            <span className="rounded-full bg-[#c41e3a] px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-white">
+              New
+            </span>
           </Link>
 
           <div>
             <button
               type="button"
               onClick={() =>
-                setMobileOpenKey(mobileOpenKey === 'networking' || mobileOpenKey?.startsWith('networking:') ? null : 'networking')
+                setMobileOpenKey(mobileOpenKey === 'shows' || mobileOpenKey?.startsWith('shows:') ? null : 'shows')
               }
               className={`flex w-full items-center justify-between px-3 py-2 text-sm font-medium rounded-md transition-colors ${linkClass(
-                networkingActive || mobileOpenKey === 'networking' || !!mobileOpenKey?.startsWith('networking:'),
+                showsActive || mobileOpenKey === 'shows' || !!mobileOpenKey?.startsWith('shows:'),
               )}`}
             >
-              Networking
+              Shows
               <ChevronDown
                 className={`h-4 w-4 transition-transform ${
-                  mobileOpenKey === 'networking' || mobileOpenKey?.startsWith('networking:') ? 'rotate-180' : ''
+                  mobileOpenKey === 'shows' || mobileOpenKey?.startsWith('shows:') ? 'rotate-180' : ''
                 }`}
               />
             </button>
-            {(mobileOpenKey === 'networking' || mobileOpenKey?.startsWith('networking:')) && (
+            {(mobileOpenKey === 'shows' || mobileOpenKey?.startsWith('shows:')) && (
               <MobileNavItems
-                items={NETWORKING_ITEMS}
+                items={SHOWS_ITEMS}
                 pathname={pathname}
                 depth={1}
                 onNavigate={() => setMenuOpen(false)}
                 openKey={mobileOpenKey}
                 setOpenKey={setMobileOpenKey}
-                keyPrefix="networking"
-              />
-            )}
-          </div>
-
-          <div>
-            <button
-              type="button"
-              onClick={() =>
-                setMobileOpenKey(mobileOpenKey === 'comedy' || mobileOpenKey?.startsWith('comedy:') ? null : 'comedy')
-              }
-              className={`flex w-full items-center justify-between px-3 py-2 text-sm font-medium rounded-md transition-colors ${linkClass(
-                comedyActive || mobileOpenKey === 'comedy' || !!mobileOpenKey?.startsWith('comedy:'),
-              )}`}
-            >
-              Comedy
-              <ChevronDown
-                className={`h-4 w-4 transition-transform ${
-                  mobileOpenKey === 'comedy' || mobileOpenKey?.startsWith('comedy:') ? 'rotate-180' : ''
-                }`}
-              />
-            </button>
-            {(mobileOpenKey === 'comedy' || mobileOpenKey?.startsWith('comedy:')) && (
-              <MobileNavItems
-                items={COMEDY_ITEMS}
-                pathname={pathname}
-                depth={1}
-                onNavigate={() => setMenuOpen(false)}
-                openKey={mobileOpenKey}
-                setOpenKey={setMobileOpenKey}
-                keyPrefix="comedy"
+                keyPrefix="shows"
               />
             )}
           </div>
@@ -530,14 +497,6 @@ export function LBHeader() {
               />
             )}
           </div>
-
-          <Link
-            href="/promotions"
-            onClick={() => setMenuOpen(false)}
-            className={`block px-3 py-2 text-sm font-medium transition-colors rounded-md ${linkClass(pathname.startsWith('/promotions'))}`}
-          >
-            Promotions
-          </Link>
 
           <div className="pt-3 border-t border-[#2a1a0e]">
             <Link

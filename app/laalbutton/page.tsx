@@ -97,6 +97,7 @@ function SeriesCardInner({
   imageAlt,
   imageFit = 'cover',
   external,
+  badge,
 }: {
   title: string
   description: string
@@ -105,6 +106,7 @@ function SeriesCardInner({
   imageAlt: string
   imageFit?: 'cover' | 'contain'
   external?: boolean
+  badge?: string
 }) {
   return (
     <>
@@ -125,6 +127,11 @@ function SeriesCardInner({
           className="absolute top-0 left-0 right-0 h-0.5"
           style={{ background: accentColor, opacity: 0.7 }}
         />
+        {badge && (
+          <div className="absolute top-3 left-3 rounded-full bg-[#c41e3a] px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-widest text-white">
+            {badge}
+          </div>
+        )}
       </div>
       <div className="space-y-2 p-5">
         <h3
@@ -152,6 +159,7 @@ function SeriesCard({
   image,
   imageAlt,
   imageFit,
+  badge,
 }: {
   title: string
   description: string
@@ -161,6 +169,7 @@ function SeriesCard({
   image: string
   imageAlt: string
   imageFit?: 'cover' | 'contain'
+  badge?: string
 }) {
   if (external) {
     return (
@@ -172,6 +181,7 @@ function SeriesCard({
           image={image}
           imageAlt={imageAlt}
           imageFit={imageFit}
+          badge={badge}
           external
         />
       </a>
@@ -186,6 +196,7 @@ function SeriesCard({
         image={image}
         imageAlt={imageAlt}
         imageFit={imageFit}
+        badge={badge}
       />
     </Link>
   )
@@ -245,7 +256,7 @@ export default async function LaalButtonHome() {
             >
               South Asian
               <br />
-              <span className="text-[#f5a623]">Comedy</span>
+              <span className="text-[#f5a623]">Performing Arts</span>
               <br />
               Lives Here.
             </h1>
@@ -262,6 +273,15 @@ export default async function LaalButtonHome() {
               >
                 See Upcoming Events
               </a>
+              <Link
+                href="/laalbutton/creator-projects"
+                className="inline-flex items-center gap-2 px-6 py-3 rounded-xl border border-[#f5a623]/50 bg-[#f5a623]/10 text-[#f5a623] font-bold text-sm hover:border-[#f5a623] hover:bg-[#f5a623]/15 transition-colors"
+              >
+                <span className="rounded-full bg-[#c41e3a] px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-white">
+                  New
+                </span>
+                Creator Projects
+              </Link>
               <Link
                 href="/signup"
                 className="inline-flex items-center gap-2 px-6 py-3 rounded-xl border border-[#3a2a18] text-[#c8a882] font-bold text-sm hover:border-[#c41e3a]/40 hover:text-[#f5a623] transition-colors"
@@ -358,6 +378,15 @@ export default async function LaalButtonHome() {
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           <SeriesCard
+            title="Creator Projects"
+            description="New — propose a performing-arts project. Laal Button can help approve, support, and bring it to the stage."
+            href="/laalbutton/creator-projects"
+            image={LB_MEDIA.aboutHero.src}
+            imageAlt={LB_MEDIA.aboutHero.alt}
+            accentColor="#f5a623"
+            badge="New"
+          />
+          <SeriesCard
             title="Punjabis in Tech"
             description="Where tech professionals meet comedy. Networking events that don't take themselves too seriously."
             href="/laalbutton/punjabis-in-tech"
@@ -400,6 +429,41 @@ export default async function LaalButtonHome() {
             imageAlt={LB_MEDIA.satrang.alt}
             accentColor="#a78bfa"
           />
+        </div>
+      </section>
+
+      {/* ── Divider ──────────────────────────────────────────────────────── */}
+      <div className="mx-auto max-w-6xl px-5">
+        <div className="h-px bg-gradient-to-r from-transparent via-[#2a1a0e] to-transparent" />
+      </div>
+
+      {/* ── Promotions ─────────────────────────────────────────────────── */}
+      <section className="mx-auto max-w-6xl px-5 py-16">
+        <div className="rounded-2xl border border-[#2a1a0e] bg-[#120c06] overflow-hidden md:grid md:grid-cols-2">
+          <div className="relative min-h-[220px] md:min-h-full">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={LB_MEDIA.homeVibes.src}
+              alt={LB_MEDIA.homeVibes.alt}
+              className="absolute inset-0 h-full w-full object-cover"
+            />
+            <div className="absolute inset-0 bg-gradient-to-t from-[#120c06] via-[#120c06]/30 to-transparent md:bg-gradient-to-r" />
+          </div>
+          <div className="relative space-y-4 p-8 md:p-10">
+            <p className="text-[#c41e3a] text-xs font-bold uppercase tracking-[0.2em]">Perks</p>
+            <h2 className="text-3xl md:text-4xl font-black text-[#e8d9c4]" style={serif}>
+              Promotions
+            </h2>
+            <p className="text-[#6b5030] text-base leading-relaxed">
+              Earn credits and unlock perks for shows — Brampton Comedy Insider, invite bonuses, and more.
+            </p>
+            <Link
+              href="/promotions"
+              className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-[#c41e3a] text-white font-bold text-sm hover:bg-[#a01830] transition-colors"
+            >
+              See Promotions →
+            </Link>
+          </div>
         </div>
       </section>
 
