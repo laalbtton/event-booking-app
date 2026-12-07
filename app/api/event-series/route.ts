@@ -35,6 +35,8 @@ export async function POST(req: NextRequest) {
     venue_id,
     location,
     credits_required = 0,
+    early_registration_free_enabled = false,
+    early_registration_free_days = null,
     max_attendees,
     cancellation_hours = 24,
     event_type = 'open_mic',
@@ -70,6 +72,11 @@ export async function POST(req: NextRequest) {
       venue_id: venue_id ?? null,
       location: location ?? null,
       credits_required,
+      early_registration_free_enabled: Boolean(early_registration_free_enabled) && event_type === 'open_mic',
+      early_registration_free_days:
+        Boolean(early_registration_free_enabled) && event_type === 'open_mic'
+          ? Math.max(1, Number(early_registration_free_days || 4) || 4)
+          : null,
       max_attendees: max_attendees ?? null,
       cancellation_hours,
       host_user_id: user.id,

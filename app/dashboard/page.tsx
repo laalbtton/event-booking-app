@@ -30,6 +30,11 @@ import { AppStoreBadges } from '@/components/AppStoreBadges'
 import { BookUser, ChevronDown, Download, Filter, Gift, Newspaper } from 'lucide-react'
 import { EventCardSkeleton } from '@/components/skeletons/EventCardSkeleton'
 import { toast } from 'sonner'
+import {
+  formatEarlyRegistrationFreeUntil,
+  getPerformerCreditsRequiredNow,
+  isEarlyRegistrationFree,
+} from '@/lib/earlyRegistrationFree'
 import { signOutAndCleanup } from '@/lib/authClient'
 import { PushPermissionPrePrompt } from '@/components/notifications/push-permission-preprompt'
 import { getEffectivePushPermission, subscribeCurrentUserToPush } from '@/lib/pushClient'
@@ -249,10 +254,7 @@ export default function Dashboard() {
   }
 
   function getEffectiveCreditsRequired(event: Event): number {
-    if (!event.food_coupon_enabled) return Math.max(0, Number(event.credits_required ?? 0))
-    const spotFee = Math.max(0, Number(event.spot_fee_credits || 0))
-    const couponCredits = Math.ceil(Math.max(0, Number(event.food_coupon_value_cents || 0)) / 100)
-    return spotFee + couponCredits
+    return getPerformerCreditsRequiredNow(event)
   }
 
   function getEffectiveNoShowPenalty(event: Event): { enabled: boolean; credits: number } {
@@ -2300,6 +2302,8 @@ export default function Dashboard() {
                   const effectiveCreditsRequired = getEffectiveCreditsRequired(event)
                   const audienceHasFreePass = Number(profile?.audience_free_passes_remaining || 0) > 0
                   const audienceDepositCredits = getAudienceBookingCreditsRequired(event)
+                  const earlyBirdFree = !isAudienceUser && isEarlyRegistrationFree(event)
+                  const earlyBirdUntil = earlyBirdFree ? formatEarlyRegistrationFreeUntil(event) : null
                   const creditsRequiredForCard = isAudienceUser
                     ? getAudienceCreditsToDebit(event, profile?.audience_free_passes_remaining)
                     : effectiveCreditsRequired
@@ -2351,8 +2355,15 @@ export default function Dashboard() {
                               )}
                               {event.event_type !== 'booked_show' && (
                                 <div className="inline-flex items-center gap-1.5">
-                                  <Badge variant="secondary" className="whitespace-nowrap">
-                                    {creditsRequiredForCard} Cr
+                                  <Badge
+                                    variant={earlyBirdFree ? 'outline' : 'secondary'}
+                                    className={
+                                      earlyBirdFree
+                                        ? 'whitespace-nowrap text-green-700 border-green-600'
+                                        : 'whitespace-nowrap'
+                                    }
+                                  >
+                                    {earlyBirdFree ? 'Free' : `${creditsRequiredForCard} Cr`}
                                   </Badge>
                                   {showRedeemableHelpDot && (
                                     <button
@@ -2420,6 +2431,11 @@ export default function Dashboard() {
                                 <p className="text-xs text-muted-foreground">
                                   ⏱️ Cancel {event.cancellation_hours || 4}h before
                                 </p>
+                                {earlyBirdFree && earlyBirdUntil && (
+                                  <p className="text-xs text-green-700">
+                                    Free until {earlyBirdUntil}
+                                  </p>
+                                )}
                                 {isAudienceUser && (
                                   <p className="text-xs text-muted-foreground">
                                     {audienceHasFreePass
@@ -2429,7 +2445,7 @@ export default function Dashboard() {
                                         : 'Free to reserve'}
                                   </p>
                                 )}
-                                {!isAudienceUser && event.food_coupon_enabled && (
+                                {!isAudienceUser && event.food_coupon_enabled && !earlyBirdFree && (
                                   <p className="text-xs text-muted-foreground">
                                     Spot fee {event.spot_fee_credits || 0} Cr + coupon ${(Math.max(0, Number(event.food_coupon_value_cents || 0)) / 100).toFixed(2)}
                                   </p>

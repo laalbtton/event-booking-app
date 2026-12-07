@@ -8,6 +8,7 @@ import { promptPerformerAboutOpenRoles } from '@/lib/server/performerRoleNotify'
 import { getAudienceBookingCreditsRequired } from '@/lib/audienceBookingCredits'
 import { isWithinSharePosterSignupWindow, notifyUserToSharePoster } from '@/lib/server/sharePosterNotify'
 import { isFreeBookedShowRsvp, type FreeRsvpIntent } from '@/lib/freeEventRsvp'
+import { getPerformerCreditsRequiredNow, isEarlyRegistrationFree } from '@/lib/earlyRegistrationFree'
 import { sumConfirmedAudienceSpots } from '@/lib/bookingPartySize'
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
@@ -243,7 +244,7 @@ export async function POST(request: NextRequest) {
     const { data: event, error: eventError } = await supabase
       .from('events')
       .select(
-        'id, slug, title, status, event_type, open_mic_type, variety_use_max_attendees, tickets_enabled, audience_enabled, audience_capacity, audience_deposit_credits, max_attendees, registration_opens_at, venue_id, location, credits_required, food_coupon_enabled, spot_fee_credits, food_coupon_value_cents, food_coupon_expires_hours, date, end_time, thursday_socap_75_push_sent_at, host_user_id, created_by'
+        'id, slug, title, status, event_type, open_mic_type, variety_use_max_attendees, tickets_enabled, audience_enabled, audience_capacity, audience_deposit_credits, max_attendees, registration_opens_at, venue_id, location, credits_required, early_registration_free_enabled, early_registration_free_days, food_coupon_enabled, spot_fee_credits, food_coupon_value_cents, food_coupon_expires_hours, date, end_time, thursday_socap_75_push_sent_at, host_user_id, created_by'
       )
       .eq('id', eventId)
       .single()
@@ -316,9 +317,7 @@ export async function POST(request: NextRequest) {
     const audienceDepositCredits = getAudienceBookingCreditsRequired(event)
     const totalCreditsRequired = isAudienceBooking
       ? audienceDepositCredits
-      : foodCouponEnabled
-      ? spotFeeCredits + couponCreditsComponent
-      : Math.max(0, Number(event.credits_required || 0))
+      : getPerformerCreditsRequiredNow(event)
 
     const hasAudienceFreePass = isAudienceBooking && Number(profile.audience_free_passes_remaining || 0) > 0
     const creditsToDebitBeforeVenue = hasAudienceFreePass ? 0 : totalCreditsRequired
@@ -530,7 +529,7 @@ export async function POST(request: NextRequest) {
           notes: `Audience deposit held: ${event.title}`,
         })
       }
-    } else if (foodCouponEnabled) {
+    } else if (foodCouponEnabled && !isEarlyRegistrationFree(event)) {
       transactions.push({
         user_id: authData.user.id,
         amount: -spotFeeCredits,
@@ -553,7 +552,9 @@ export async function POST(request: NextRequest) {
         amount: -creditsToDebit,
         transaction_type: 'booking',
         reference_id: booking.id,
-        notes: `Booked event: ${event.title}`,
+        notes: isEarlyRegistrationFree(event)
+          ? `Early registration (free): ${event.title}`
+          : `Booked event: ${event.title}`,
       })
     }
 
@@ -562,7 +563,12 @@ export async function POST(request: NextRequest) {
     }
 
     let voucher: any = null
-    if (foodCouponEnabled && bookingStatus === 'confirmed' && couponValueCents > 0) {
+    if (
+      foodCouponEnabled &&
+      bookingStatus === 'confirmed' &&
+      couponValueCents > 0 &&
+      !isEarlyRegistrationFree(event)
+    ) {
       const expiresHours = Math.max(1, Number(event.food_coupon_expires_hours || 24))
       const eventStart = new Date(event.date)
       const fallbackEnd = new Date(eventStart.getTime() + 2 * 60 * 60 * 1000)

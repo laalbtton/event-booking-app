@@ -37,6 +37,12 @@ import {
   resolveEventDisplayPosterUrl,
 } from '@/lib/eventPosterDefaults'
 import { getAudienceCreditsToDebit } from '@/lib/audienceBookingCredits'
+import {
+  formatEarlyRegistrationFreeUntil,
+  getBasePerformerCredits,
+  getPerformerCreditsRequiredNow,
+  isEarlyRegistrationFree,
+} from '@/lib/earlyRegistrationFree'
 import { PosterShareActions } from '@/components/PosterShareActions'
 import { FreeRsvpButtons } from '@/components/FreeRsvpButtons'
 import { isFreeBookedShowRsvp, isFreeTicketTier, type FreeRsvpIntent } from '@/lib/freeEventRsvp'
@@ -67,6 +73,8 @@ type EventDetails = {
   location: string
   venue_id: string | null
   credits_required: number
+  early_registration_free_enabled?: boolean
+  early_registration_free_days?: number | null
   food_coupon_enabled?: boolean
   spot_fee_credits?: number
   food_coupon_value_cents?: number
@@ -141,7 +149,11 @@ export default function EventDetailsPage() {
   const [settingAlert, setSettingAlert] = useState(false)
   const [alertSet, setAlertSet] = useState(false)
   const [error, setError] = useState('')
-  const [hostProfile, setHostProfile] = useState<{ full_name: string } | null>(null)
+  const [hostProfile, setHostProfile] = useState<{
+    id: string
+    full_name: string | null
+    avatar_url: string | null
+  } | null>(null)
   const [isHost, setIsHost] = useState(false)
   const [isEventCreator, setIsEventCreator] = useState(false)
   const [liveModeEnabled, setLiveModeEnabled] = useState(false)
@@ -517,7 +529,7 @@ export default function EventDetailsPage() {
         eventData.host_user_id
           ? supabase
               .from('profiles')
-              .select('full_name')
+              .select('id, full_name, avatar_url')
               .eq('id', eventData.host_user_id)
               .single()
           : Promise.resolve({ data: null, error: null }),
@@ -858,12 +870,7 @@ export default function EventDetailsPage() {
       const inNoRefundWindow = hoursUntilEvent < cancellationWindow
       const isFullAtConfirmation =
         eventData.max_attendees !== null && confirmedBookings.length >= eventData.max_attendees
-      const performerFreeSpot = profile.role !== 'audience' && (
-        eventData.food_coupon_enabled
-          ? Math.max(0, Number(eventData.spot_fee_credits || 0)) +
-            Math.ceil(Math.max(0, Number(eventData.food_coupon_value_cents || 0)) / 100)
-          : Number(eventData.credits_required || 0)
-      ) <= 0
+      const performerFreeSpot = profile.role !== 'audience' && getPerformerCreditsRequiredNow(eventData) <= 0
       const noShowPenalty = getEffectiveNoShowPenalty(eventData)
       const showFreeSpotPenaltyMessage =
         performerFreeSpot &&
@@ -898,10 +905,7 @@ export default function EventDetailsPage() {
       const isAudienceUser = profile.role === 'audience'
       const effectiveCreditsRequired = isAudienceUser
         ? getAudienceCreditsToDebit(eventData, profile.audience_free_passes_remaining)
-        : (eventData.food_coupon_enabled
-          ? Math.max(0, Number(eventData.spot_fee_credits || 0)) +
-            Math.ceil(Math.max(0, Number(eventData.food_coupon_value_cents || 0)) / 100)
-          : eventData.credits_required)
+        : getPerformerCreditsRequiredNow(eventData)
 
       if (
         !canAffordWithVenueCredits(
@@ -1010,10 +1014,7 @@ export default function EventDetailsPage() {
   const isAudienceUser = profile?.role === 'audience'
   const creditsRequiredForButton = isAudienceUser
     ? getAudienceCreditsToDebit(event, profile?.audience_free_passes_remaining)
-    : (event.food_coupon_enabled
-      ? Math.max(0, Number(event.spot_fee_credits || 0)) +
-        Math.ceil(Math.max(0, Number(event.food_coupon_value_cents || 0)) / 100)
-      : event.credits_required)
+    : getPerformerCreditsRequiredNow(event)
 
   // Ticket credit breakdown (booked shows) — let logged-in buyers cover part or all of
   // a ticket purchase with their app credits ($1 = 1 credit) and charge only the remainder.
@@ -1297,9 +1298,18 @@ export default function EventDetailsPage() {
               )}
 
               {hostProfile && (
-                <Badge variant="secondary" className="bg-indigo-100 text-indigo-700 hover:bg-indigo-100">
-                  👤 Host: {hostProfile.full_name}
-                </Badge>
+                <Link
+                  href={`/profile/${hostProfile.id}`}
+                  aria-label={`View ${hostProfile.full_name || 'host'}'s profile`}
+                  className="rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <Badge
+                    variant="secondary"
+                    className="cursor-pointer bg-indigo-100 text-indigo-700 underline-offset-2 hover:bg-indigo-200 hover:underline"
+                  >
+                    👤 Host: {hostProfile.full_name || 'View profile'}
+                  </Badge>
+                </Link>
               )}
 
               {event.host_user_id && !hostProfile && (
@@ -1362,7 +1372,14 @@ export default function EventDetailsPage() {
                 ) : (
                 <div className="flex items-center text-sm md:text-base text-gray-900 dark:text-foreground">
                   <span className="mr-2">💳</span>
-                  {event.food_coupon_enabled ? (
+                  {isEarlyRegistrationFree(event) ? (
+                    <span>
+                      <strong className="font-semibold">Cost:</strong> Free until {formatEarlyRegistrationFreeUntil(event)}
+                      {getBasePerformerCredits(event) > 0 && (
+                        <> (then {getBasePerformerCredits(event)} credits)</>
+                      )}
+                    </span>
+                  ) : event.food_coupon_enabled ? (
                     <span>
                       <strong className="font-semibold">Cost:</strong>{' '}
                       {Math.max(0, Number(event.spot_fee_credits || 0)) + Math.ceil(Math.max(0, Number(event.food_coupon_value_cents || 0)) / 100)} credits
@@ -1749,12 +1766,44 @@ export default function EventDetailsPage() {
           </CardHeader>
           <CardContent>
 
-            {confirmedBookings.length === 0 ? (
+            {confirmedBookings.length === 0 && !hostProfile ? (
               <p className="text-muted-foreground text-center py-6 text-sm">
                 {event.event_type === 'booked_show' ? 'Lineup coming soon' : 'No confirmed attendees yet'}
               </p>
             ) : (
+              <>
               <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-2 md:gap-3">
+                {/* Host first, unless they are already on the list as an attendee. */}
+                {hostProfile && !confirmedBookings.some((b) => b.profiles.id === hostProfile.id) && (
+                  <Link
+                    key={`host-${hostProfile.id}`}
+                    href={`/profile/${hostProfile.id}`}
+                    className="flex items-center p-2 bg-indigo-50 dark:bg-indigo-950/30 rounded-lg border border-indigo-200 dark:border-indigo-900/60 hover:border-indigo-400 transition-all cursor-pointer"
+                  >
+                    <Avatar className="w-8 h-8 mr-2 bg-indigo-600 ring-2 ring-indigo-300 shrink-0">
+                      <AvatarFallback className="text-white text-xs font-bold bg-indigo-600">
+                        H
+                      </AvatarFallback>
+                    </Avatar>
+                    <div className="flex-1 min-w-0">
+                      <p className="text-xs md:text-sm font-medium truncate">
+                        {hostProfile.full_name || 'Host'}
+                      </p>
+                      <p className="text-[11px] text-indigo-700 dark:text-indigo-300 truncate">Host</p>
+                    </div>
+                    <Avatar className="w-8 h-8 shrink-0 rounded-full overflow-hidden">
+                      <AvatarImage src={hostProfile.avatar_url || undefined} alt="" />
+                      <AvatarFallback className="text-xs font-medium bg-muted">
+                        {(hostProfile.full_name || '')
+                          .split(/\s+/)
+                          .map((n) => n[0])
+                          .join('')
+                          .toUpperCase()
+                          .slice(0, 2) || '?'}
+                      </AvatarFallback>
+                    </Avatar>
+                  </Link>
+                )}
                 {confirmedBookings.map((booking, index) => (
                   <Link
                     key={booking.id}
@@ -1790,6 +1839,12 @@ export default function EventDetailsPage() {
                   </Link>
                 ))}
               </div>
+              {confirmedBookings.length === 0 && (
+                <p className="text-muted-foreground text-center pt-4 text-sm">
+                  {event.event_type === 'booked_show' ? 'Lineup coming soon' : 'No confirmed attendees yet'}
+                </p>
+              )}
+              </>
             )}
           </CardContent>
         </Card>

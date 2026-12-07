@@ -40,6 +40,7 @@ const THEATRE_ITEMS: NavItem[] = [
 ]
 
 const SHOWS_ITEMS: NavItem[] = [
+  { type: 'link', label: 'Brampton Shows', href: '/brampton' },
   {
     type: 'group',
     label: 'Punjabi Comedy',
@@ -84,7 +85,9 @@ function linkClass(active: boolean) {
 }
 
 function isPathActive(pathname: string, href: string) {
-  return href.startsWith('/laalbutton') && pathname === href.split('#')[0]
+  const path = href.split('#')[0]
+  if (path.startsWith('http')) return false
+  return pathname === path
 }
 
 function groupHasActive(pathname: string, items: NavItem[]): boolean {

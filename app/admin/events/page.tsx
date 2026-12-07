@@ -20,6 +20,8 @@ import { MAX_CAPTION_CHARS } from '@/lib/posterCaption'
 import { savePosterUpdate, uploadPosterImage, validatePosterFile } from '@/lib/posterUpload'
 import { toast } from 'sonner'
 import RecurrencePicker, { type RecurrenceConfig } from '@/components/RecurrencePicker'
+import { EarlyRegistrationFreeFields } from '@/components/EarlyRegistrationFreeFields'
+import { earlyRegistrationFreePayload } from '@/lib/earlyRegistrationFree'
 
 type Venue = {
   id: string
@@ -82,6 +84,8 @@ export default function AdminEventsPage() {
     duration_hours: '2',
     venue_id: '',
     credits_required: '5',
+    early_registration_free_enabled: false,
+    early_registration_free_days: '4',
     audience_capacity: '15',
     tickets_redeemable_credits_enabled: false,
     tickets_redeemable_credits_amount: '5',
@@ -398,6 +402,11 @@ export default function AdminEventsPage() {
               ? (() => { const v = venues.find(x => x.id === formData.venue_id); return v ? `${v.name}, ${v.address}` : '' })()
               : '',
             credits_required: parseInt(formData.credits_required) || 0,
+            ...earlyRegistrationFreePayload({
+              eventType: formData.event_type,
+              enabled: formData.early_registration_free_enabled,
+              days: formData.early_registration_free_days,
+            }),
             max_attendees: formData.max_attendees ? parseInt(formData.max_attendees) : null,
             cancellation_hours: parseInt(formData.cancellation_hours) || 24,
             event_type: formData.event_type || 'open_mic',
@@ -450,6 +459,11 @@ export default function AdminEventsPage() {
         venue_id: formData.venue_id || null,
         location: location,
         credits_required: isBookedShow ? 0 : parseInt(formData.credits_required),
+        ...earlyRegistrationFreePayload({
+          eventType: formData.event_type,
+          enabled: formData.early_registration_free_enabled,
+          days: formData.early_registration_free_days,
+        }),
         audience_capacity: isTicketed ? parseInt(formData.audience_capacity || '15') : 0,
         audience_deposit_credits: isTicketed && formData.tickets_redeemable_credits_enabled
           ? parseInt(formData.tickets_redeemable_credits_amount || '5')
@@ -584,6 +598,8 @@ export default function AdminEventsPage() {
       duration_hours: minutesToHoursString(durationMinutes),
       venue_id: venueId,
       credits_required: event.credits_required.toString(),
+      early_registration_free_enabled: !!event.early_registration_free_enabled,
+      early_registration_free_days: String(event.early_registration_free_days || 4),
       audience_capacity: ((event as any).audience_capacity ?? 15).toString(),
       tickets_redeemable_credits_enabled: Number((event as any).audience_deposit_credits || 0) > 0,
       tickets_redeemable_credits_amount: (((event as any).audience_deposit_credits ?? 5) || 5).toString(),
@@ -678,6 +694,11 @@ export default function AdminEventsPage() {
         end_time: endTimeIso,
         location: locationValue,
         credits_required: isBookedShow ? 0 : parseInt(formData.credits_required),
+        ...earlyRegistrationFreePayload({
+          eventType: formData.event_type,
+          enabled: formData.early_registration_free_enabled,
+          days: formData.early_registration_free_days,
+        }),
         audience_capacity: isTicketed ? parseInt(formData.audience_capacity || '15') : 0,
         audience_deposit_credits: isTicketed && formData.tickets_redeemable_credits_enabled
           ? parseInt(formData.tickets_redeemable_credits_amount || '5')
@@ -784,6 +805,8 @@ export default function AdminEventsPage() {
       duration_hours: '2',
       venue_id: '',
       credits_required: '5',
+      early_registration_free_enabled: false,
+      early_registration_free_days: '4',
       audience_capacity: '15',
       tickets_redeemable_credits_enabled: false,
       tickets_redeemable_credits_amount: '5',
@@ -1430,6 +1453,19 @@ export default function AdminEventsPage() {
               </div>
             </div>
 
+            <EarlyRegistrationFreeFields
+              visible={formData.event_type === 'open_mic'}
+              enabled={formData.early_registration_free_enabled}
+              days={formData.early_registration_free_days}
+              onChange={({ enabled, days }) =>
+                setFormData({
+                  ...formData,
+                  early_registration_free_enabled: enabled,
+                  early_registration_free_days: days,
+                })
+              }
+            />
+
             {formData.event_type === 'open_mic' && !formData.tickets_enabled && (
               <div className="border-t pt-4 space-y-3">
                 <label className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -2048,6 +2084,19 @@ export default function AdminEventsPage() {
                 </p>
                 </div>
               </div>
+
+            <EarlyRegistrationFreeFields
+              visible={formData.event_type === 'open_mic'}
+              enabled={formData.early_registration_free_enabled}
+              days={formData.early_registration_free_days}
+              onChange={({ enabled, days }) =>
+                setFormData({
+                  ...formData,
+                  early_registration_free_enabled: enabled,
+                  early_registration_free_days: days,
+                })
+              }
+            />
 
             {formData.event_type === 'open_mic' && !formData.tickets_enabled && (
               <div className="border-t pt-4 space-y-3">

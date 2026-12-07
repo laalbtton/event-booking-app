@@ -19,6 +19,9 @@ export function getDateYmdBounds(preset: string): { fromYmd: string; toYmd: stri
       toYmd: `${y}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`,
     }
   }
+  if (preset === 'next_30_days') {
+    return { fromYmd: todayYmd, toYmd: addCalendarDaysToYmd(todayYmd, 29) }
+  }
   return null
 }
 

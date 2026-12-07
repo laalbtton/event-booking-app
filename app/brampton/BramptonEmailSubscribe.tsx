@@ -37,7 +37,7 @@ export function BramptonEmailSubscribe() {
       <div className="rounded-2xl border border-yellow-400/30 bg-yellow-400/10 px-5 py-5 text-center">
         <p className="text-lg font-bold text-yellow-300">You’re on the list.</p>
         <p className="mt-1 text-sm text-stone-300">
-          We’ll email you when this week’s Brampton shows are posted
+          We’ll email you when upcoming Brampton shows are posted
           {phone.trim() ? ', and text you a welcome plus the Tuesday reminder.' : '.'}
         </p>
       </div>

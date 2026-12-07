@@ -26,6 +26,9 @@ import { toast } from 'sonner'
 import RecurrencePicker, { type RecurrenceConfig } from '@/components/RecurrencePicker'
 import { EventsMonthCalendar } from '@/components/EventsMonthCalendar'
 import { CancelEventDialog, type SeriesCancelScope } from '@/components/CancelEventDialog'
+import { EarlyRegistrationFreeFields } from '@/components/EarlyRegistrationFreeFields'
+import { earlyRegistrationFreePayload } from '@/lib/earlyRegistrationFree'
+import type { EventbriteExistingEvent, EventbriteImportDraft } from '@/lib/eventbrite'
 
 type Venue = {
   id: string
@@ -83,6 +86,10 @@ export default function EventManagementPage() {
   const [venueRequestAddress, setVenueRequestAddress] = useState('')
   const [venueRequestSubmitting, setVenueRequestSubmitting] = useState(false)
   const [communitySubmissionEnabled, setCommunitySubmissionEnabled] = useState(false)
+  const [eventbriteUrlInput, setEventbriteUrlInput] = useState('')
+  const [eventbriteImporting, setEventbriteImporting] = useState(false)
+  const [eventbriteImportNote, setEventbriteImportNote] = useState<string | null>(null)
+  const [eventbriteExisting, setEventbriteExisting] = useState<EventbriteExistingEvent | null>(null)
 
   // Recurring series state
   const [isRecurring, setIsRecurring] = useState(false)
@@ -108,13 +115,19 @@ export default function EventManagementPage() {
     tickets_enabled: false,
     external_event: false,
     external_ticket_url: '',
+    ticket_name: 'General Admission',
     ticket_price: '',
     ticket_quantity: '',
+    eventbrite_id: '',
+    eventbrite_url: '',
+    poster_url: '',
     date: '',
     end_time: '',
     duration_hours: '2',
     venue_id: '',
     credits_required: '5',
+    early_registration_free_enabled: false,
+    early_registration_free_days: '4',
     audience_capacity: '15',
     tickets_redeemable_credits_enabled: false,
     tickets_redeemable_credits_amount: '5',
@@ -539,13 +552,19 @@ export default function EventManagementPage() {
       tickets_enabled: false,
       external_event: false,
       external_ticket_url: '',
+      ticket_name: 'General Admission',
       ticket_price: '',
       ticket_quantity: '',
+      eventbrite_id: '',
+      eventbrite_url: '',
+      poster_url: '',
       date: '',
       end_time: '',
       duration_hours: '2',
       venue_id: '',
       credits_required: '5',
+      early_registration_free_enabled: false,
+      early_registration_free_days: '4',
       audience_capacity: '15',
       tickets_redeemable_credits_enabled: false,
       tickets_redeemable_credits_amount: '5',
@@ -561,6 +580,131 @@ export default function EventManagementPage() {
     setLanguageInput('')
     setVarietyArtTypes([])
     setEditVarietyOpen(false)
+    setEventbriteUrlInput('')
+    setEventbriteImporting(false)
+    setEventbriteImportNote(null)
+    setEventbriteExisting(null)
+  }
+
+  function normalizeVenueName(value: string): string {
+    return value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+  }
+
+  function matchVenueFromImport(name: string | null, address: string | null): Venue | null {
+    const needle = normalizeVenueName(name || '')
+    if (!needle) return null
+    const exact = venues.find((venue) => normalizeVenueName(venue.name) === needle)
+    if (exact) return exact
+    const partial = venues.find((venue) => {
+      const haystack = normalizeVenueName(`${venue.name} ${venue.address}`)
+      return haystack.includes(needle) || needle.includes(normalizeVenueName(venue.name))
+    })
+    if (partial) return partial
+    if (!address) return null
+    const addressNeedle = normalizeVenueName(address)
+    return venues.find((venue) => normalizeVenueName(venue.address) === addressNeedle) || null
+  }
+
+  function applyEventbriteDraft(draft: EventbriteImportDraft) {
+    const start = new Date(draft.startIso)
+    const localStart = toLocalDateTimeString(start)
+    const localEnd = draft.endIso ? toLocalDateTimeString(new Date(draft.endIso)) : computeEndTime(localStart, 120)
+    const durationMinutes = computeDurationMinutes(localStart, localEnd) || 120
+    const primaryTicket = draft.tickets[0]
+    const ticketPrice = primaryTicket ? (primaryTicket.priceCents / 100).toFixed(2) : '0.00'
+    const ticketQuantity = String(primaryTicket?.quantity || 50)
+    const matchedVenue = matchVenueFromImport(draft.venueName, draft.venueAddress)
+
+    setFormData((prev) => ({
+      ...prev,
+      title: draft.title,
+      description: draft.description || draft.title,
+      event_type: 'booked_show',
+      cancellation_hours: '24',
+      tickets_enabled: true,
+      external_event: false,
+      external_ticket_url: draft.eventbriteUrl,
+      ticket_name: primaryTicket?.name || 'General Admission',
+      ticket_price: ticketPrice,
+      ticket_quantity: ticketQuantity,
+      audience_capacity: ticketQuantity,
+      credits_required: '0',
+      date: localStart,
+      end_time: localEnd,
+      duration_hours: minutesToHoursString(durationMinutes),
+      venue_id: matchedVenue?.id || '',
+      eventbrite_id: draft.eventbriteId,
+      eventbrite_url: draft.eventbriteUrl,
+      poster_url: draft.posterUrl || '',
+    }))
+
+    const extraTickets = draft.tickets.slice(1)
+    const notes: string[] = []
+    if (draft.source === 'public_page') {
+      notes.push('Details came from the public Eventbrite page. Double-check times and ticket price.')
+    }
+    if (extraTickets.length > 0) {
+      notes.push(
+        `Eventbrite has ${draft.tickets.length} ticket types. We loaded ${primaryTicket?.name || 'General Admission'} — edit price and quantity before creating.`
+      )
+    } else {
+      notes.push('In-app tickets are on by default. You can change the price, quantity, or sell on Eventbrite instead.')
+    }
+    if (matchedVenue) {
+      notes.push(`Matched venue: ${matchedVenue.name}.`)
+    } else if (draft.venueName) {
+      notes.push(`Eventbrite venue: ${draft.venueName}${draft.venueAddress ? ` — ${draft.venueAddress}` : ''}. Pick a matching venue or request it.`)
+      setShowVenueRequestForm(true)
+      setVenueRequestName(draft.venueName)
+      setVenueRequestAddress(draft.venueAddress || '')
+    } else {
+      notes.push('No venue was found on Eventbrite. Pick one below.')
+    }
+    setEventbriteImportNote(notes.join(' '))
+  }
+
+  async function handleImportEventbrite() {
+    const url = eventbriteUrlInput.trim()
+    if (!url) {
+      toast.error('Paste an Eventbrite event link first')
+      return
+    }
+    setEventbriteImporting(true)
+    setEventbriteExisting(null)
+    try {
+      const { data: sessionData } = await supabase.auth.getSession()
+      const accessToken = sessionData.session?.access_token
+      if (!accessToken) throw new Error('Not authenticated')
+
+      const response = await fetch('/api/events/import-eventbrite', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({ url }),
+      })
+      const payload = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        throw new Error(payload.error || 'Could not import that Eventbrite listing')
+      }
+
+      const draft = payload.draft as EventbriteImportDraft | undefined
+      const existing = (payload.existingEvent as EventbriteExistingEvent | null) || null
+      if (existing) {
+        setEventbriteExisting(existing)
+        toast.info(`This Eventbrite listing is already in the app as "${existing.title}".`)
+        return
+      }
+      if (!draft) throw new Error('Eventbrite did not return event details')
+      applyEventbriteDraft(draft)
+      toast.success('Eventbrite details loaded. Review them, then create the event.')
+    } catch (error) {
+      console.error('Eventbrite import failed:', error)
+      toast.error(error instanceof Error ? error.message : 'Could not import that Eventbrite listing')
+    } finally {
+      setEventbriteImporting(false)
+    }
   }
 
   async function handleCreateEvent(e: React.FormEvent) {
@@ -648,6 +792,11 @@ export default function EventManagementPage() {
             venue_id: formData.venue_id || null,
             location,
             credits_required: parseInt(formData.credits_required) || 0,
+            ...earlyRegistrationFreePayload({
+              eventType: formData.event_type,
+              enabled: formData.early_registration_free_enabled,
+              days: formData.early_registration_free_days,
+            }),
             max_attendees: formData.max_attendees ? parseInt(formData.max_attendees) : null,
             cancellation_hours: parseInt(formData.cancellation_hours) || 24,
             event_type: formData.event_type || 'open_mic',
@@ -711,11 +860,19 @@ export default function EventManagementPage() {
         external_ticket_url: formData.tickets_enabled && formData.external_event
           ? formData.external_ticket_url || null
           : null,
+        eventbrite_id: formData.eventbrite_id || null,
+        eventbrite_url: formData.eventbrite_url || null,
+        poster_url: formData.poster_url || null,
         date: new Date(formData.date).toISOString(),
         end_time: endTimeIso,
         venue_id: formData.venue_id || null,
         location: location,
         credits_required: isBookedShow ? 0 : parseInt(formData.credits_required),
+        ...earlyRegistrationFreePayload({
+          eventType: formData.event_type,
+          enabled: formData.early_registration_free_enabled,
+          days: formData.early_registration_free_days,
+        }),
         audience_capacity: isTicketed ? parseInt(formData.audience_capacity || '15') : 0,
         audience_deposit_credits: isTicketed && formData.tickets_redeemable_credits_enabled
           ? parseInt(formData.tickets_redeemable_credits_amount || '5')
@@ -746,6 +903,9 @@ export default function EventManagementPage() {
 
       if (error) {
         console.error('Error creating event:', error)
+        if (String(error.code) === '23505' && String(error.message || '').includes('eventbrite')) {
+          throw new Error('This Eventbrite event is already in the app.')
+        }
         throw error
       }
 
@@ -760,7 +920,7 @@ export default function EventManagementPage() {
         const ticketQuantity = parseInt(formData.ticket_quantity) || parseInt(formData.audience_capacity || '50') || 50
         const { error: ticketError } = await supabase.from('event_tickets').insert({
           event_id: data.id,
-          name: 'General Admission',
+          name: (formData.ticket_name || 'General Admission').trim() || 'General Admission',
           price_cents: ticketPrice,
           quantity: ticketQuantity,
           sold: 0,
@@ -935,13 +1095,19 @@ export default function EventManagementPage() {
       tickets_enabled: ticketsEnabled,
       external_event: !!(event as any).external_event,
       external_ticket_url: (event as any).external_ticket_url || '',
+      ticket_name: 'General Admission',
       ticket_price: defaultTicketPrice,
       ticket_quantity: defaultTicketQty,
+      eventbrite_id: event.eventbrite_id || '',
+      eventbrite_url: event.eventbrite_url || '',
+      poster_url: event.poster_url || '',
       date: localDateTime,
       end_time: endTimeValue,
       duration_hours: minutesToHoursString(durationMinutes),
       venue_id: venueId,
       credits_required: event.credits_required.toString(),
+      early_registration_free_enabled: !!event.early_registration_free_enabled,
+      early_registration_free_days: String(event.early_registration_free_days || 4),
       audience_capacity: ((event as any).audience_capacity ?? 15).toString(),
       tickets_redeemable_credits_enabled: Number((event as any).audience_deposit_credits || 0) > 0,
       tickets_redeemable_credits_amount: (((event as any).audience_deposit_credits ?? 5) || 5).toString(),
@@ -1070,6 +1236,11 @@ export default function EventManagementPage() {
         venue_id: formData.venue_id || null,
         location: locationValue,
         credits_required: isBookedShow ? 0 : parseInt(formData.credits_required),
+        ...earlyRegistrationFreePayload({
+          eventType: formData.event_type,
+          enabled: formData.early_registration_free_enabled,
+          days: formData.early_registration_free_days,
+        }),
         audience_capacity: isTicketed ? parseInt(formData.audience_capacity || '15') : 0,
         audience_deposit_credits: isTicketed && formData.tickets_redeemable_credits_enabled
           ? parseInt(formData.tickets_redeemable_credits_amount || '5')
@@ -1278,7 +1449,7 @@ export default function EventManagementPage() {
 
     const { data: ticketData } = await supabase
       .from('event_tickets')
-      .select('price_cents, quantity')
+      .select('name, price_cents, quantity')
       .eq('event_id', event.id)
       .maybeSingle()
 
@@ -1303,14 +1474,20 @@ export default function EventManagementPage() {
       tickets_enabled: !!(event as any).tickets_enabled,
       external_event: !!(event as any).external_event,
       external_ticket_url: (event as any).external_ticket_url || '',
+      ticket_name: ticketData?.name || 'General Admission',
       ticket_price: ticketData ? (ticketData.price_cents / 100).toFixed(2) : '',
       ticket_quantity: ticketData ? ticketData.quantity.toString() : '',
+      eventbrite_id: '',
+      eventbrite_url: '',
+      poster_url: event.poster_url || '',
       // Clear the date — the user must pick a new one
       date: '',
       end_time: '',
       duration_hours: minutesToHoursString(durationMinutes),
       venue_id: (event as any).venue_id || '',
       credits_required: event.credits_required.toString(),
+      early_registration_free_enabled: !!event.early_registration_free_enabled,
+      early_registration_free_days: String(event.early_registration_free_days || 4),
       audience_capacity: ((event as any).audience_capacity ?? 15).toString(),
       tickets_redeemable_credits_enabled: Number((event as any).audience_deposit_credits || 0) > 0,
       tickets_redeemable_credits_amount: (((event as any).audience_deposit_credits ?? 5) || 5).toString(),
@@ -1533,6 +1710,7 @@ export default function EventManagementPage() {
           <CardTitle className="text-2xl sm:text-3xl font-bold tracking-tight">My Events</CardTitle>
           <Button onClick={() => {
             setCreateStep('details')
+            resetFormData()
             setShowCreateForm(true)
           }}>
             + Create Event
@@ -1827,6 +2005,57 @@ export default function EventManagementPage() {
               <form onSubmit={handleCreateEvent} className="space-y-4">
                 {createStep === 'details' && (
                   <>
+                <div className="rounded-lg border border-orange-200 bg-orange-50 p-4 space-y-3">
+                  <div>
+                    <p className="text-sm font-semibold text-gray-900">Import from Eventbrite</p>
+                    <p className="text-xs text-gray-600 mt-1">
+                      Paste an Eventbrite event link to fill title, time, venue, poster, and tickets. You can edit everything before creating.
+                    </p>
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="url"
+                      value={eventbriteUrlInput}
+                      onChange={(e) => setEventbriteUrlInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault()
+                          void handleImportEventbrite()
+                        }
+                      }}
+                      placeholder="https://www.eventbrite.com/e/your-event-123456789"
+                      className="flex-1 px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent text-sm"
+                    />
+                    <Button
+                      type="button"
+                      onClick={() => void handleImportEventbrite()}
+                      disabled={eventbriteImporting}
+                    >
+                      {eventbriteImporting ? 'Importing...' : 'Import'}
+                    </Button>
+                  </div>
+                  {eventbriteExisting && (
+                    <div className="text-sm text-amber-900 bg-white/70 rounded-md p-3">
+                      This Eventbrite listing is already in the app as <span className="font-semibold">{eventbriteExisting.title}</span>.
+                      <Link href={`/events/${eventbriteExisting.id}`} className="ml-2 font-semibold underline">
+                        Open event
+                      </Link>
+                    </div>
+                  )}
+                  {formData.eventbrite_id && eventbriteImportNote && (
+                    <div className="flex gap-3 items-start text-sm text-gray-800 bg-white/70 rounded-md p-3">
+                      {formData.poster_url ? (
+                        <img
+                          src={formData.poster_url}
+                          alt=""
+                          className="h-16 w-12 rounded object-cover flex-shrink-0 border"
+                        />
+                      ) : null}
+                      <p>{eventbriteImportNote}</p>
+                    </div>
+                  )}
+                </div>
+
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-2">
                     Event Title *
@@ -2192,6 +2421,21 @@ export default function EventManagementPage() {
                   </div>
                 </div>
 
+                <div className="pt-2">
+                  <EarlyRegistrationFreeFields
+                    visible={formData.event_type === 'open_mic'}
+                    enabled={formData.early_registration_free_enabled}
+                    days={formData.early_registration_free_days}
+                    onChange={({ enabled, days }) =>
+                      setFormData({
+                        ...formData,
+                        early_registration_free_enabled: enabled,
+                        early_registration_free_days: days,
+                      })
+                    }
+                  />
+                </div>
+
                 {formData.event_type === 'open_mic' && (
                   <div className="border-t pt-4 space-y-3">
                     <label className="flex items-center gap-2 text-sm text-gray-700">
@@ -2381,6 +2625,13 @@ export default function EventManagementPage() {
                         </Button>
                       )}
                     </div>
+                    {formData.tickets_enabled && !formData.external_event && (formData.ticket_price !== '' || formData.ticket_quantity) && (
+                      <p className="text-sm text-gray-600">
+                        {formData.ticket_name || 'General Admission'}
+                        {formData.ticket_price !== '' ? ` · $${formData.ticket_price}` : ''}
+                        {formData.ticket_quantity ? ` · ${formData.ticket_quantity} tickets` : ''}
+                      </p>
+                    )}
                   </div>
                 )}
                 </>
@@ -2408,6 +2659,21 @@ export default function EventManagementPage() {
                         className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                       />
                     </div>
+
+                    {!formData.external_event && (
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-2">
+                          Ticket name
+                        </label>
+                        <input
+                          type="text"
+                          value={formData.ticket_name}
+                          onChange={(e) => setFormData({ ...formData, ticket_name: e.target.value })}
+                          placeholder="General Admission"
+                          className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                        />
+                      </div>
+                    )}
 
                     {/* 2. Ticket price (hidden for external events) */}
                     {!formData.external_event && (
@@ -2487,6 +2753,11 @@ export default function EventManagementPage() {
                       />
                       External event (tickets sold elsewhere)
                     </label>
+                    {formData.eventbrite_url && !formData.external_event && (
+                      <p className="text-xs text-muted-foreground">
+                        Eventbrite link saved. Check this box if you want people to buy tickets on Eventbrite instead of in the app.
+                      </p>
+                    )}
 
                     {/* 6. External ticket link (only when external_event is true) */}
                     {formData.external_event && (
@@ -2928,6 +3199,21 @@ export default function EventManagementPage() {
                           : 'Hours before event to allow spot cancellation with refund'}
                     </p>
                   </div>
+                </div>
+
+                <div className="pt-2">
+                  <EarlyRegistrationFreeFields
+                    visible={formData.event_type === 'open_mic'}
+                    enabled={formData.early_registration_free_enabled}
+                    days={formData.early_registration_free_days}
+                    onChange={({ enabled, days }) =>
+                      setFormData({
+                        ...formData,
+                        early_registration_free_enabled: enabled,
+                        early_registration_free_days: days,
+                      })
+                    }
+                  />
                 </div>
 
                 {/* Venue food coupon — performer setting (open_mic only) */}

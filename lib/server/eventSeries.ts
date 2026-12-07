@@ -28,6 +28,8 @@ export type EventSeriesRow = {
   venue_id: string | null
   location: string | null
   credits_required: number
+  early_registration_free_enabled?: boolean
+  early_registration_free_days?: number | null
   max_attendees: number | null
   cancellation_hours: number
   host_user_id: string | null
@@ -261,6 +263,8 @@ export async function generateOccurrences(
       venue_id: series.venue_id,
       location: series.location,
       credits_required: series.credits_required,
+      early_registration_free_enabled: Boolean(series.early_registration_free_enabled),
+      early_registration_free_days: series.early_registration_free_days ?? null,
       max_attendees: series.max_attendees,
       cancellation_hours: series.cancellation_hours,
       host_user_id: series.host_user_id,
@@ -503,7 +507,8 @@ const PER_OCCURRENCE_FIELDS = new Set([
 // Fields that belong on the event_series template rather than individual events.
 const SERIES_TEMPLATE_FIELDS = new Set([
   'title', 'description', 'venue_id', 'location',
-  'credits_required', 'max_attendees', 'cancellation_hours',
+  'credits_required', 'early_registration_free_enabled', 'early_registration_free_days',
+  'max_attendees', 'cancellation_hours',
   'rating', 'theme', 'duration_minutes', 'start_time_local',
 ])
 

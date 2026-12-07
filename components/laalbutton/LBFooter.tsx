@@ -73,6 +73,7 @@ export function LBFooter() {
               <li><Link href="/download" className="hover:text-[#f5a623] transition-colors">Get the app</Link></li>
               <li><Link href="/signup" className="hover:text-[#f5a623] transition-colors">Create Account</Link></li>
               <li><Link href="/login" className="hover:text-[#f5a623] transition-colors">Sign In</Link></li>
+              <li><Link href="/brampton" className="hover:text-[#f5a623] transition-colors">Brampton Shows</Link></li>
               <li><Link href="/events" className="hover:text-[#f5a623] transition-colors">Browse All Events</Link></li>
               <li><Link href="/contact" className="hover:text-[#f5a623] transition-colors">Contact</Link></li>
             </ul>

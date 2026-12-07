@@ -157,6 +157,8 @@ export type Event = {
   tickets_enabled: boolean
   external_event: boolean
   external_ticket_url: string | null
+  eventbrite_id?: string | null
+  eventbrite_url?: string | null
   poster_url?: string | null
   poster_caption?: string | null
   poster_updated_at?: string | null
@@ -166,6 +168,8 @@ export type Event = {
   venue_id?: string | null
   location: string | null
   credits_required: number
+  early_registration_free_enabled?: boolean
+  early_registration_free_days?: number | null
   food_coupon_enabled?: boolean
   spot_fee_credits?: number
   food_coupon_value_cents?: number
@@ -231,6 +235,8 @@ export type EventSeries = {
   venue_id: string | null
   location: string | null
   credits_required: number
+  early_registration_free_enabled?: boolean
+  early_registration_free_days?: number | null
   max_attendees: number | null
   cancellation_hours: number
   host_user_id: string | null
@@ -462,7 +468,7 @@ export type EventRecapPhoto = {
 }
 
 /** How a founding_members row entered the email list. */
-export type FoundingMemberSource = 'insider_campaign' | 'brampton_email' | 'event_signup_sheet'
+export type FoundingMemberSource = 'insider_campaign' | 'brampton_email' | 'event_signup_sheet' | 'crm'
 
 /** Canonical marketing email list (Brampton Comedy Insider + sign-up sheets). */
 export type FoundingMember = {

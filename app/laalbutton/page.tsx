@@ -274,8 +274,14 @@ export default async function LaalButtonHome() {
                 See Upcoming Events
               </a>
               <Link
-                href="/laalbutton/creator-projects"
+                href="/brampton"
                 className="inline-flex items-center gap-2 px-6 py-3 rounded-xl border border-[#f5a623]/50 bg-[#f5a623]/10 text-[#f5a623] font-bold text-sm hover:border-[#f5a623] hover:bg-[#f5a623]/15 transition-colors"
+              >
+                Brampton Shows
+              </Link>
+              <Link
+                href="/laalbutton/creator-projects"
+                className="inline-flex items-center gap-2 px-6 py-3 rounded-xl border border-[#3a2a18] text-[#c8a882] font-bold text-sm hover:border-[#c41e3a]/40 hover:text-[#f5a623] transition-colors"
               >
                 <span className="rounded-full bg-[#c41e3a] px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-white">
                   New

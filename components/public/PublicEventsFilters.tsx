@@ -14,6 +14,7 @@ const EVENT_TYPES = [
 const DATE_PRESETS = [
   { value: 'today', label: 'Today' },
   { value: 'this_week', label: 'This Week' },
+  { value: 'next_30_days', label: 'Next 30 Days' },
   { value: 'this_month', label: 'This Month' },
 ]
 

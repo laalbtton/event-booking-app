@@ -12,12 +12,12 @@ import { BramptonEmailSubscribe } from './BramptonEmailSubscribe'
 export const dynamic = 'force-dynamic'
 
 export const metadata: Metadata = {
-  title: 'This Week in Brampton — Open Mics & Variety Shows',
+  title: 'Brampton Shows — Open Mics & Variety',
   description:
-    'Always-current list of this week’s Brampton open mics and variety shows. Subscribe the calendar or get email updates.',
+    'Upcoming Brampton open mics and variety shows for the next 30 days. Subscribe the calendar or get email updates.',
   openGraph: {
-    title: 'This Week in Brampton',
-    description: 'Open mics and variety shows happening this week in Brampton. Add to calendar or get email updates.',
+    title: 'Brampton Shows',
+    description: 'Open mics and variety shows in Brampton over the next 30 days. Add to calendar or get email updates.',
     url: 'https://app.laalbutton.com/brampton',
     siteName: 'One Mic Stand',
     type: 'website',
@@ -43,7 +43,7 @@ export default async function BramptonThisWeekPage({
   ])
 
   const city = params.city || 'Brampton'
-  const datePreset = params.date || 'this_week'
+  const datePreset = params.date || 'next_30_days'
   const eventType = params.type || ''
   const free = params.free || ''
   const cityIsBrampton = city.trim().toLowerCase() === 'brampton'
@@ -64,9 +64,9 @@ export default async function BramptonThisWeekPage({
 
       <main className="mx-auto max-w-5xl px-4 pb-24 pt-6 space-y-6">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-yellow-400">This week in Brampton</h1>
+          <h1 className="text-2xl font-bold tracking-tight text-yellow-400">Brampton shows</h1>
           <p className="mt-1 text-sm text-stone-400">
-            Open mics and variety shows in Brampton.
+            Open mics and variety shows in Brampton over the next 30 days.
           </p>
         </div>
 
@@ -74,7 +74,7 @@ export default async function BramptonThisWeekPage({
           <PublicEventsFilters
             basePath="/brampton"
             defaultCity="Brampton"
-            defaultDate="this_week"
+            defaultDate="next_30_days"
           />
         </Suspense>
 
@@ -107,7 +107,7 @@ export default async function BramptonThisWeekPage({
         >
           <h2 className="text-lg font-bold text-white">Get the Brampton lineup</h2>
           <p className="mt-1 text-sm text-stone-400">
-            Email for this week’s shows. Add a phone if you also want the Tuesday reminder text.
+            Email for upcoming Brampton shows. Add a phone if you also want the Tuesday reminder text.
           </p>
           <div className="mt-4 max-w-lg">
             <BramptonEmailSubscribe />
