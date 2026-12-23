@@ -42,6 +42,7 @@ export function LBFooter() {
               </li>
               <li><Link href="/laalbutton/roti-kapda-aur-comedy" className="hover:text-[#f5a623] transition-colors">Roti Kapda Aur Comedy</Link></li>
               <li><Link href="/laalbutton/immigrants-with-attitude" className="hover:text-[#f5a623] transition-colors">Immigrants With Attitude</Link></li>
+              <li><Link href="/laalbutton/spoken-word" className="hover:text-[#f5a623] transition-colors">Spoken Word</Link></li>
               <li>
                 <Link href="/laalbutton/workshops" className="hover:text-[#f5a623] transition-colors">
                   Workshops

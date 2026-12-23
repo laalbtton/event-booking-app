@@ -71,6 +71,7 @@ const SHOWS_ITEMS: NavItem[] = [
       { type: 'link', label: 'Toronto Open Mic', href: TORONTO_MIC },
     ],
   },
+  { type: 'link', label: 'Spoken Word', href: '/laalbutton/spoken-word' },
   {
     type: 'group',
     label: 'Networking',
