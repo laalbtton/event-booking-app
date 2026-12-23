@@ -65,7 +65,7 @@ export async function POST(request: NextRequest) {
 
     const canInvite =
       profile.role === 'admin' ||
-      (profile.role === 'event_creator' && event.created_by === authData.user.id) ||
+      event.created_by === authData.user.id ||
       event.host_user_id === authData.user.id
 
     if (!canInvite) {

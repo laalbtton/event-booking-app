@@ -3,6 +3,7 @@ import { createClient } from '@supabase/supabase-js'
 import { formatDateTimeEastern } from '@/lib/dateUtils'
 import { getEventCancelledEmail, sendEmail } from '@/lib/email'
 import { buildEventUrl, getSiteUrl } from '@/lib/server/emailUrl'
+import { refundTicketPurchaseAsCredits } from '@/lib/server/ticketRefunds'
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
 const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY
@@ -24,12 +25,86 @@ type EventToCancel = {
   series_id?: string | null
 }
 
+/**
+ * Refunds every paid/claimed ticket for a cancelled event as app credits.
+ *
+ * Guest orders (bought without an account) have nowhere to receive credits, so
+ * they are left as-is and counted for the organiser to refund by hand.
+ * A failure here never blocks the cancellation itself.
+ */
+async function refundTicketPurchasesForEvent(
+  supabase: NonNullable<ReturnType<typeof getAdminClient>>,
+  event: EventToCancel
+): Promise<{ refunded: number; needsManualRefund: number }> {
+  const { data: purchases, error } = await supabase
+    .from('ticket_purchases')
+    .select('*')
+    .eq('event_id', event.id)
+    .eq('status', 'completed')
+
+  if (error) {
+    console.error('Could not load ticket purchases for cancelled event', event.id, error)
+    return { refunded: 0, needsManualRefund: 0 }
+  }
+  if (!purchases || purchases.length === 0) {
+    return { refunded: 0, needsManualRefund: 0 }
+  }
+
+  const { data: venueRow } = await supabase
+    .from('events')
+    .select('venues(name)')
+    .eq('id', event.id)
+    .maybeSingle()
+  const venueName = ((venueRow as any)?.venues?.name as string | null) ?? null
+
+  let refunded = 0
+  let needsManualRefund = 0
+
+  for (const purchase of purchases as Record<string, any>[]) {
+    if (!purchase.user_id) {
+      needsManualRefund += 1
+      continue
+    }
+    const result = await refundTicketPurchaseAsCredits(
+      supabase,
+      {
+        id: purchase.id,
+        user_id: purchase.user_id,
+        event_id: purchase.event_id,
+        quantity: Number(purchase.quantity || 0),
+        total_cents: Number(purchase.total_cents || 0),
+        buyer_name: purchase.buyer_name ?? null,
+        buyer_email: purchase.buyer_email ?? null,
+        ticket_id: purchase.ticket_id ?? null,
+      },
+      { id: event.id, title: event.title, date: event.date, venueName },
+      {
+        notes: `Refund for cancelled event: ${event.title}`,
+        emailSubject: `Event Cancelled: ${event.title} — your tickets were refunded`,
+      },
+    )
+    if (result.ok) {
+      refunded += 1
+    } else {
+      console.error('Ticket refund failed for purchase', purchase.id, result.error)
+      needsManualRefund += 1
+    }
+  }
+
+  return { refunded, needsManualRefund }
+}
+
 async function cancelSingleEvent(
   supabase: NonNullable<ReturnType<typeof getAdminClient>>,
   event: EventToCancel
-): Promise<{ alreadyCancelled: boolean; cancelledCount: number }> {
+): Promise<{
+  alreadyCancelled: boolean
+  cancelledCount: number
+  refundedTicketOrders: number
+  ticketOrdersNeedingManualRefund: number
+}> {
   if (event.status === 'cancelled') {
-    return { alreadyCancelled: true, cancelledCount: 0 }
+    return { alreadyCancelled: true, cancelledCount: 0, refundedTicketOrders: 0, ticketOrdersNeedingManualRefund: 0 }
   }
 
   const { error: updateEventError } = await supabase
@@ -165,7 +240,15 @@ async function cancelSingleEvent(
     await supabase.from('credit_transactions').insert(transactions)
   }
 
-  return { alreadyCancelled: false, cancelledCount: bookings?.length || 0 }
+  // Ticket buyers are refunded too — previously they had to cancel their own tickets.
+  const ticketRefunds = await refundTicketPurchasesForEvent(supabase, event)
+
+  return {
+    alreadyCancelled: false,
+    cancelledCount: bookings?.length || 0,
+    refundedTicketOrders: ticketRefunds.refunded,
+    ticketOrdersNeedingManualRefund: ticketRefunds.needsManualRefund,
+  }
 }
 
 export async function POST(request: NextRequest) {
@@ -221,7 +304,7 @@ export async function POST(request: NextRequest) {
 
     const canCancel =
       profile.role === 'admin' ||
-      (profile.role === 'event_creator' && event.created_by === authData.user.id)
+      event.created_by === authData.user.id
 
     if (!canCancel) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
@@ -262,6 +345,8 @@ export async function POST(request: NextRequest) {
 
     let cancelledEvents = 0
     let refundedBookings = 0
+    let refundedTicketOrders = 0
+    let ticketOrdersNeedingManualRefund = 0
     let alreadyCancelled = true
 
     for (const row of eventsToCancel) {
@@ -270,6 +355,8 @@ export async function POST(request: NextRequest) {
         alreadyCancelled = false
         cancelledEvents += 1
         refundedBookings += result.cancelledCount
+        refundedTicketOrders += result.refundedTicketOrders
+        ticketOrdersNeedingManualRefund += result.ticketOrdersNeedingManualRefund
       }
     }
 
@@ -291,6 +378,8 @@ export async function POST(request: NextRequest) {
       success: true,
       cancelledCount: refundedBookings,
       cancelledEvents,
+      refundedTicketOrders,
+      ticketOrdersNeedingManualRefund,
     })
   } catch (error: any) {
     console.error('Error cancelling event:', error)

@@ -1130,6 +1130,15 @@ export function getBroadcastWeeklyDigestEmail(data: {
 
 // ── Ticket purchase confirmation ─────────────────────────────────────────────
 
+/** Ticket type names are typed by organisers, so escape them before putting them in email HTML. */
+function escapeTicketName(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
 export function getTicketPurchaseEmail(data: {
   buyerName: string
   eventTitle: string
@@ -1140,9 +1149,14 @@ export function getTicketPurchaseEmail(data: {
   totalCents: number
   eventUrl: string
   creditsAppliedCents?: number
+  /** Ticket type that was bought (e.g. "VIP"). Shown when provided. */
+  ticketName?: string | null
 }): string {
   const total = (data.totalCents / 100).toFixed(2)
   const unit = (data.unitPriceCents / 100).toFixed(2)
+  const ticketTypeRow = data.ticketName
+    ? `<p style="margin: 6px 0; font-size: 14px;"><strong>Ticket type:</strong> ${escapeTicketName(data.ticketName)}</p>`
+    : ''
   const creditsAppliedCents = data.creditsAppliedCents || 0
   const chargedCents = Math.max(0, data.totalCents - creditsAppliedCents)
   const breakdownRows = creditsAppliedCents > 0
@@ -1169,6 +1183,7 @@ export function getTicketPurchaseEmail(data: {
             <div style="font-size: 14px; color: #374151; margin-bottom: 6px;">📅 ${data.eventDate}</div>
             ${data.venueName ? `<div style="font-size: 14px; color: #374151; margin-bottom: 20px;">📍 ${data.venueName}</div>` : ''}
             <div style="border-top: 1px solid #bfdbfe; padding-top: 16px; margin-top: 16px;">
+              ${ticketTypeRow}
               <p style="margin: 6px 0; font-size: 14px;"><strong>Tickets:</strong> ${data.quantity} × $${unit} CAD</p>
               ${breakdownRows}
             </div>

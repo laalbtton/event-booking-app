@@ -22,6 +22,7 @@ export default function NavigationTabs() {
   const [userRole, setUserRole] = useState<string | null>(null)
   const [isAdmin, setIsAdmin] = useState(false)
   const [isVenueStaff, setIsVenueStaff] = useState(false)
+  const [hasOwnEvents, setHasOwnEvents] = useState(false)
   const [userId, setUserId] = useState<string | null>(null)
   const [userEmail, setUserEmail] = useState('')
   const [feedbackOpen, setFeedbackOpen] = useState(false)
@@ -47,6 +48,7 @@ export default function NavigationTabs() {
       setUserRole(null)
       setIsAdmin(false)
       setIsVenueStaff(false)
+      setHasOwnEvents(false)
       setUserId(null)
       setUserEmail('')
       return
@@ -93,7 +95,26 @@ export default function NavigationTabs() {
       .limit(1)
       .maybeSingle()
     setIsVenueStaff(!!venueStaffRow)
+
+    await refreshHasOwnEvents(userIdValue)
   }
+
+  // Anyone can create events. People who have created at least one get the
+  // events tab in the bar; everyone else reaches it through "More".
+  async function refreshHasOwnEvents(userIdValue: string) {
+    const { count } = await supabase
+      .from('events')
+      .select('id', { count: 'exact', head: true })
+      .eq('created_by', userIdValue)
+    setHasOwnEvents((count || 0) > 0)
+  }
+
+  useEffect(() => {
+    if (!userId) return
+    const onEventCreated = () => void refreshHasOwnEvents(userId)
+    window.addEventListener('own-events-changed', onEventCreated)
+    return () => window.removeEventListener('own-events-changed', onEventCreated)
+  }, [userId])
 
   async function handleSignOut() {
     await signOutAndCleanup()
@@ -250,7 +271,7 @@ export default function NavigationTabs() {
               <span className="text-xs font-medium">Jokes</span>
             </Link>
 
-            {(userRole === 'event_creator' || userRole === 'admin') && (
+            {(userRole === 'event_creator' || userRole === 'admin' || hasOwnEvents) && (
               <Link
                 href="/events/manage"
                 className={`${navItemClass} ${
@@ -376,6 +397,17 @@ export default function NavigationTabs() {
             <DialogDescription>Quick actions</DialogDescription>
           </DialogHeader>
           <div className="space-y-2">
+            <Button
+              asChild
+              variant="outline"
+              className="w-full justify-start"
+              onClick={() => setMoreOpen(false)}
+            >
+              <Link href={hasOwnEvents ? '/events/manage' : '/events/manage?create=1'}>
+                <CalendarDays className="w-4 h-4 mr-2 inline" />
+                {hasOwnEvents ? 'My events' : 'Create an event'}
+              </Link>
+            </Button>
             <Button
               variant="outline"
               className="w-full justify-start"

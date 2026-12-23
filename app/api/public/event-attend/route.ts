@@ -5,6 +5,7 @@ import { formatDateTimeEastern } from '@/lib/dateUtils'
 import { getGuestAttendConfirmationEmail, sendEmail } from '@/lib/email'
 import { buildEventUrl, getSiteUrl } from '@/lib/server/emailUrl'
 import { clampGuestPartySize, spotsForBooking, sumConfirmedAudienceSpots } from '@/lib/bookingPartySize'
+import { normalizeTicketTiers, singleTicketView } from '@/lib/ticketTiers'
 
 function formatLocation(value: unknown): string {
   if (!value) return 'TBD'
@@ -87,11 +88,12 @@ export async function POST(request: NextRequest) {
     }
 
     if (event.tickets_enabled) {
-      const { data: ticket } = await supabase
+      // An event can have several ticket types; any paid one means guests must buy a ticket.
+      const { data: ticketRows } = await supabase
         .from('event_tickets')
-        .select('price_cents')
+        .select('*')
         .eq('event_id', event.id)
-        .maybeSingle()
+      const ticket = singleTicketView(normalizeTicketTiers(ticketRows as Record<string, unknown>[] | null))
       if (ticket && Number(ticket.price_cents || 0) > 0) {
         return NextResponse.json({ error: 'This event uses paid tickets' }, { status: 400 })
       }

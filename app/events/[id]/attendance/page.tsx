@@ -498,7 +498,8 @@ export default function AttendancePage() {
       // Admins can access all events
       // Hosts can access events where they are assigned as host
       // Community admin/co_admin for a linked community can access (e.g. chat settings)
-      const isEventCreator = currentUserRole === 'event_creator' && eventData.created_by === userId
+      // Anyone can create events now, so ownership (not the platform role) decides access.
+      const isEventCreator = eventData.created_by === userId
       const isAdmin = currentUserRole === 'admin'
       const isHost = eventData.host_user_id === userId
       setIsHostState(isHost)

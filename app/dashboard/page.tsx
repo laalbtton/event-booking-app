@@ -66,6 +66,8 @@ import { resolveEventDisplayPosterUrl } from '@/lib/eventPosterDefaults'
 import { getAudienceBookingCreditsRequired, getAudienceCreditsToDebit } from '@/lib/audienceBookingCredits'
 import { FreeRsvpButtons } from '@/components/FreeRsvpButtons'
 import { isFreeBookedShowRsvp, isFreeTicketTier, type FreeRsvpIntent } from '@/lib/freeEventRsvp'
+import { groupTicketTiersByEvent, singleTicketView } from '@/lib/ticketTiers'
+import { REGULAR_USER_EVENT_LIMIT } from '@/lib/eventCreationLimit'
 
 /** Same Brampton/Toronto default posters as the public site when no custom poster. */
 function getDashboardEventPosterUrl(
@@ -1120,16 +1122,22 @@ export default function Dashboard() {
             .filter((e: Event) => !!e.tickets_enabled)
             .map((e: Event) => e.id)
           if (ticketedEventIds.length > 0) {
+            // An event can sell several ticket types; the card shows one combined
+            // price / availability summary for the event.
             const { data: ticketRows } = await supabase
               .from('event_tickets')
-              .select('event_id, price_cents, quantity, sold')
+              .select('*')
               .in('event_id', ticketedEventIds)
             const ticketMap: Record<string, { price_cents: number; quantity: number; sold: number }> = {}
-            for (const row of ticketRows || []) {
-              ticketMap[row.event_id as string] = {
-                price_cents: Number(row.price_cents || 0),
-                quantity: Number(row.quantity || 0),
-                sold: Number(row.sold || 0),
+            const tiersByEvent = groupTicketTiersByEvent(ticketRows as Record<string, unknown>[] | null)
+            for (const [ticketEventId, tiers] of Object.entries(tiersByEvent)) {
+              const view = singleTicketView(tiers)
+              if (view) {
+                ticketMap[ticketEventId] = {
+                  price_cents: view.price_cents,
+                  quantity: view.quantity,
+                  sold: view.sold,
+                }
               }
             }
             setTicketByEvent(ticketMap)
@@ -1926,12 +1934,21 @@ export default function Dashboard() {
               <Card className="border-yellow-400/30 bg-yellow-400/10 shadow-sm">
                 <CardContent className="p-4 sm:p-5 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
                   <div className="space-y-1">
-                    <CardTitle className="text-base sm:text-lg font-semibold text-yellow-700 dark:text-yellow-400">Become an Event Creator</CardTitle>
-                    <p className="text-sm text-stone-600 dark:text-stone-300 leading-relaxed">Create and manage your own events! Apply now.</p>
+                    <CardTitle className="text-base sm:text-lg font-semibold text-yellow-700 dark:text-yellow-400">Host your own event</CardTitle>
+                    <p className="text-sm text-stone-600 dark:text-stone-300 leading-relaxed">
+                      You can create up to {REGULAR_USER_EVENT_LIMIT} events. Need more? Apply to become an Event Creator for unlimited events.
+                    </p>
                   </div>
-                  <Button asChild className="shrink-0 bg-yellow-400 text-zinc-950 hover:bg-yellow-300">
-                    <Link href="/apply-event-creator">Apply Now</Link>
-                  </Button>
+                  <div className="flex shrink-0 flex-wrap gap-2">
+                    <Button asChild className="bg-yellow-400 text-zinc-950 hover:bg-yellow-300">
+                      <Link href={hasCreatedEvents ? '/events/manage' : '/events/manage?create=1'}>
+                        {hasCreatedEvents ? 'My Events' : 'Create Event'}
+                      </Link>
+                    </Button>
+                    <Button asChild variant="outline">
+                      <Link href="/apply-event-creator">Apply</Link>
+                    </Button>
+                  </div>
                 </CardContent>
               </Card>
             )}

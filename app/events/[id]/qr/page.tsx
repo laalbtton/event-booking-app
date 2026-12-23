@@ -47,12 +47,6 @@ export default function EventQRCodePage() {
       return
     }
 
-    // Only event_creator and admin can access this page
-    if (profile.role !== 'event_creator' && profile.role !== 'admin') {
-      router.push('/dashboard')
-      return
-    }
-
     // Load event and verify access
     const { data: eventData, error: eventError } = await supabase
       .from('events')
@@ -65,8 +59,9 @@ export default function EventQRCodePage() {
       return
     }
 
-    // Event creators can only access their own events
-    if (profile.role === 'event_creator' && eventData.created_by !== user.id) {
+    // Admins can open any event; everyone else only the events they created or host.
+    const ownsEvent = eventData.created_by === user.id || eventData.host_user_id === user.id
+    if (profile.role !== 'admin' && !ownsEvent) {
       router.push('/events/manage')
       return
     }

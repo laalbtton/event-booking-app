@@ -8,7 +8,6 @@ import { formatDateTime } from '@/lib/dateUtils'
 import Link from 'next/link'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardTitle } from '@/components/ui/card'
-import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Badge } from '@/components/ui/badge'
@@ -17,24 +16,55 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Separator } from '@/components/ui/separator'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useConfirmDialog } from '@/components/providers/confirm-dialog-provider'
-import { QrCode, Link as LinkIcon, Image as ImageIcon, Trash2, MoreVertical, Copy, Edit, X, Users, CalendarDays, LayoutList } from 'lucide-react'
+import { QrCode, Link as LinkIcon, Image as ImageIcon, Trash2, MoreVertical, Copy, Edit, X, Users, CalendarDays, LayoutList, ChevronDown } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { appendSlugSuffix, buildEventSlugBase } from '@/lib/seo/slug'
 import { MAX_CAPTION_CHARS } from '@/lib/posterCaption'
 import { savePosterUpdate, uploadPosterImage, validatePosterFile } from '@/lib/posterUpload'
 import { toast } from 'sonner'
-import RecurrencePicker, { type RecurrenceConfig } from '@/components/RecurrencePicker'
+import type { RecurrenceConfig } from '@/components/RecurrencePicker'
 import { EventsMonthCalendar } from '@/components/EventsMonthCalendar'
 import { CancelEventDialog, type SeriesCancelScope } from '@/components/CancelEventDialog'
-import { EarlyRegistrationFreeFields } from '@/components/EarlyRegistrationFreeFields'
-import { earlyRegistrationFreePayload } from '@/lib/earlyRegistrationFree'
+import { EventFormDialog } from '@/components/events/EventFormDialog'
+import { EventFormFields } from '@/components/events/EventFormFields'
+import {
+  describeEarlyRegistrationSaveError,
+  earlyRegistrationFreeFormValues,
+  earlyRegistrationFreePayload,
+} from '@/lib/earlyRegistrationFree'
 import type { EventbriteExistingEvent, EventbriteImportDraft } from '@/lib/eventbrite'
+import {
+  computeDurationMinutes,
+  computeEndTime,
+  emptyEventFormValues,
+  eventTicketMode,
+  hoursToMinutes,
+  minutesToHoursString,
+  toLocalDateTimeString,
+  type EventFormValues,
+  type EventFormVenue,
+  type VarietyArtTypeDraft,
+} from '@/lib/eventForm'
+import {
+  buildEventCreationQuota,
+  describeEventCreationError,
+  hasUnlimitedEventCreation,
+  type EventCreationQuota,
+} from '@/lib/eventCreationLimit'
+import {
+  MAX_TICKET_TIERS,
+  duplicateTicketTierDrafts,
+  newTicketTierDraft,
+  ticketTierToDraft,
+  totalTicketCapacity,
+  validateTicketTierDrafts,
+  type TicketTier,
+  type TicketTierDraft,
+  type TicketTierInput,
+} from '@/lib/ticketTiers'
+import { loadEventTicketTiers, saveEventTicketTiers, ticketTierUpgradeAvailable } from '@/lib/ticketTiersStore'
 
-type Venue = {
-  id: string
-  name: string
-  address: string
-}
+type Venue = EventFormVenue
 
 function matchesManageListTab(event: Event, tab: 'upcoming' | 'past') {
   const cancelled = event.status === 'cancelled'
@@ -68,24 +98,24 @@ export default function EventManagementPage() {
   const [posterJobSummary, setPosterJobSummary] = useState<Record<string, { posted: number; failed: number; pending: number; skipped: number }>>({})
   const [posterPublishMeta, setPosterPublishMeta] = useState<Record<string, { count: number; lastPublishedAt: string | null }>>({})
   const router = useRouter()
-  const [createStep, setCreateStep] = useState<'details' | 'tickets' | 'variety'>('details')
-  const [editVarietyOpen, setEditVarietyOpen] = useState(false)
-  const [editTicketsOpen, setEditTicketsOpen] = useState(false)
-  const [languageInput, setLanguageInput] = useState('')
   const [languageSuggestions, setLanguageSuggestions] = useState<string[]>([])
-  const [varietyArtTypes, setVarietyArtTypes] = useState<Array<{ id?: string; art_type_name: string; slot_capacity: string }>>([])
+  const [varietyArtTypes, setVarietyArtTypes] = useState<VarietyArtTypeDraft[]>([])
+  /** Ticket types being edited in the open form (only used when tickets are sold in the app). */
+  const [ticketTiers, setTicketTiers] = useState<TicketTierDraft[]>([])
+  /** How many events this person may create. null until their role has loaded. */
+  const [quota, setQuota] = useState<EventCreationQuota | null>(null)
+  /** False until sql/ticket_tiers_migration.sql has been run: one plain ticket type per event. */
+  const [ticketUpgradeAvailable, setTicketUpgradeAvailable] = useState(true)
 
-  const processedManageQueryRef = useRef<{ edit?: string; duplicate?: string }>({})
+  const processedManageQueryRef = useRef<{ edit?: string; duplicate?: string; create?: boolean }>({})
   const [openMenuId, setOpenMenuId] = useState<string | null>(null)
   const menuRef = useRef<HTMLDivElement | null>(null)
   const posterInputRefs = useRef<Record<string, HTMLInputElement | null>>({})
 
-  // Venue request state
-  const [showVenueRequestForm, setShowVenueRequestForm] = useState(false)
-  const [venueRequestName, setVenueRequestName] = useState('')
-  const [venueRequestAddress, setVenueRequestAddress] = useState('')
-  const [venueRequestSubmitting, setVenueRequestSubmitting] = useState(false)
+  /** Set by the Eventbrite import to open "request a venue" with the imported venue filled in. */
+  const [venueRequestPrefill, setVenueRequestPrefill] = useState<{ name: string; address: string } | null>(null)
   const [communitySubmissionEnabled, setCommunitySubmissionEnabled] = useState(false)
+  const [eventbriteOpen, setEventbriteOpen] = useState(false)
   const [eventbriteUrlInput, setEventbriteUrlInput] = useState('')
   const [eventbriteImporting, setEventbriteImporting] = useState(false)
   const [eventbriteImportNote, setEventbriteImportNote] = useState<string | null>(null)
@@ -102,77 +132,7 @@ export default function EventManagementPage() {
     horizon_weeks: 12,
   })
 
-  const [formData, setFormData] = useState({
-    title: '',
-    description: '',
-    theme: '',
-    rating: '18+',
-    event_type: 'open_mic',
-    open_mic_type: 'comedy_open_mic',
-    variety_use_max_attendees: false,
-    is_multilingual: false,
-    languages: ['English'] as string[],
-    tickets_enabled: false,
-    external_event: false,
-    external_ticket_url: '',
-    ticket_name: 'General Admission',
-    ticket_price: '',
-    ticket_quantity: '',
-    eventbrite_id: '',
-    eventbrite_url: '',
-    poster_url: '',
-    date: '',
-    end_time: '',
-    duration_hours: '2',
-    venue_id: '',
-    credits_required: '5',
-    early_registration_free_enabled: false,
-    early_registration_free_days: '4',
-    audience_capacity: '15',
-    tickets_redeemable_credits_enabled: false,
-    tickets_redeemable_credits_amount: '5',
-    food_coupon_enabled: false,
-    spot_fee_credits: '5',
-    food_coupon_value_cents: '500',
-    food_coupon_expires_hours: '24',
-    max_attendees: '',
-    cancellation_hours: '4',
-    open_registration_now: true,
-    registration_opens_at: ''
-  })
-
-  function toLocalDateTimeString(date: Date): string {
-    return new Date(date.getTime() - date.getTimezoneOffset() * 60000)
-      .toISOString()
-      .slice(0, 16)
-  }
-
-  function computeEndTime(startValue: string, durationMinutes: number): string {
-    if (!startValue) return ''
-    const start = new Date(startValue)
-    if (Number.isNaN(start.getTime())) return ''
-    return toLocalDateTimeString(new Date(start.getTime() + durationMinutes * 60000))
-  }
-
-  function computeDurationMinutes(startValue: string, endValue: string): number | null {
-    if (!startValue || !endValue) return null
-    const start = new Date(startValue)
-    const end = new Date(endValue)
-    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return null
-    const diffMinutes = Math.round((end.getTime() - start.getTime()) / 60000)
-    if (diffMinutes <= 0) return null
-    return Math.round(diffMinutes / 30) * 30
-  }
-
-  function minutesToHoursString(minutes: number): string {
-    return (minutes / 60).toString()
-  }
-
-  function hoursToMinutes(hoursValue: string): number {
-    const hours = parseFloat(hoursValue)
-    if (Number.isNaN(hours) || hours <= 0) return 120
-    return Math.round(hours * 60)
-  }
+  const [formData, setFormData] = useState<EventFormValues>(emptyEventFormValues)
 
   function sanitizeLanguage(input: string): string {
     const trimmed = input.trim()
@@ -195,23 +155,6 @@ export default function EventManagementPage() {
     return appendSlugSuffix(base, String(Date.now()))
   }
 
-  function addLanguageTag() {
-    const next = sanitizeLanguage(languageInput)
-    if (!next) return
-    const exists = formData.languages.some((lang) => lang.toLowerCase() === next.toLowerCase())
-    if (exists) {
-      setLanguageInput('')
-      return
-    }
-    setFormData((prev) => ({ ...prev, languages: [...prev.languages, next] }))
-    setLanguageInput('')
-  }
-
-  function removeLanguageTag(tag: string) {
-    if (tag.toLowerCase() === 'english') return
-    setFormData((prev) => ({ ...prev, languages: prev.languages.filter((lang) => lang !== tag) }))
-  }
-
   function normalizeLanguages(): string[] {
     const deduped = formData.languages
       .map((lang) => sanitizeLanguage(lang))
@@ -222,21 +165,6 @@ export default function EventManagementPage() {
       deduped.unshift('English')
     }
     return deduped
-  }
-
-  function addVarietyArtType() {
-    if (varietyArtTypes.length >= 5) return
-    setVarietyArtTypes((prev) => [...prev, { art_type_name: '', slot_capacity: '1' }])
-  }
-
-  function updateVarietyArtType(index: number, patch: Partial<{ art_type_name: string; slot_capacity: string }>) {
-    setVarietyArtTypes((prev) =>
-      prev.map((item, idx) => (idx === index ? { ...item, ...patch } : item))
-    )
-  }
-
-  function removeVarietyArtType(index: number) {
-    setVarietyArtTypes((prev) => prev.filter((_, idx) => idx !== index))
   }
 
   function validateVarietyTypes(): { ok: boolean; error?: string } {
@@ -314,6 +242,7 @@ export default function EventManagementPage() {
   useEffect(() => {
     checkAccess()
     loadVenues()
+    void ticketTierUpgradeAvailable(supabase).then(setTicketUpgradeAvailable)
   }, [])
 
   async function checkAccess() {
@@ -336,23 +265,49 @@ export default function EventManagementPage() {
       return
     }
 
-    // Allow platform event_creator/admin OR community-level event_creator/co_admin/admin
-    const isPlatformAllowed = profile.role === 'event_creator' || profile.role === 'admin'
-    if (!isPlatformAllowed) {
-      const { count } = await supabase
-        .from('community_members')
-        .select('id', { count: 'exact', head: true })
-        .eq('user_id', user.id)
-        .in('role', ['event_creator', 'co_admin', 'admin'])
-      if (!count || count === 0) {
-        router.push('/dashboard')
-        return
-      }
-    }
-
+    // Anyone signed in can create events. Event creators, admins and community
+    // organisers have no limit; everyone else gets a fixed number (see lib/eventCreationLimit).
     setUserRole(profile.role)
-    await loadCommunitySubmissionFlag()
+    await Promise.all([loadCommunitySubmissionFlag(), refreshQuota(user.id, profile.role)])
     loadEvents()
+  }
+
+  async function refreshQuota(userId: string, platformRole: string | null) {
+    const [membershipsResult, countResult] = await Promise.all([
+      supabase.from('community_members').select('role').eq('user_id', userId),
+      supabase
+        .from('events')
+        .select('id', { count: 'exact', head: true })
+        .eq('created_by', userId)
+        .or('status.is.null,status.neq.cancelled'),
+    ])
+    const communityRoles = ((membershipsResult.data || []) as { role: string | null }[]).map((row) => row.role)
+    setQuota(
+      buildEventCreationQuota({
+        unlimited: hasUnlimitedEventCreation({ platformRole, communityRoles }),
+        used: countResult.count || 0,
+      }),
+    )
+  }
+
+  /** Re-counts the person's events after one is created or cancelled, and tells the nav bar. */
+  async function refreshOwnEventCount() {
+    const { data: { user } } = await supabase.auth.getUser()
+    if (!user) return
+    await refreshQuota(user.id, userRole)
+    // `Event` in this file is the app's event type, so the DOM class is reached through `window`.
+    window.dispatchEvent(new window.Event('own-events-changed'))
+  }
+
+  function openCreateForm() {
+    if (quota && !quota.canCreate) {
+      toast.error(
+        `You've used all ${quota.limit} of your events. Cancel one you no longer need, or apply to become an event creator for unlimited events.`,
+      )
+      return
+    }
+    resetFormData()
+    setShowCreateForm(true)
   }
 
   async function loadCommunitySubmissionFlag() {
@@ -538,52 +493,38 @@ export default function EventManagementPage() {
     }
   }
 
+  function patchFormData(patch: Partial<EventFormValues>) {
+    setFormData((prev) => ({ ...prev, ...patch }))
+  }
+
   function resetFormData() {
-    setFormData({
-      title: '',
-      description: '',
-      theme: '',
-      rating: '18+',
-      event_type: 'open_mic',
-      open_mic_type: 'comedy_open_mic',
-      variety_use_max_attendees: false,
-      is_multilingual: false,
-      languages: ['English'],
-      tickets_enabled: false,
-      external_event: false,
-      external_ticket_url: '',
-      ticket_name: 'General Admission',
-      ticket_price: '',
-      ticket_quantity: '',
-      eventbrite_id: '',
-      eventbrite_url: '',
-      poster_url: '',
-      date: '',
-      end_time: '',
-      duration_hours: '2',
-      venue_id: '',
-      credits_required: '5',
-      early_registration_free_enabled: false,
-      early_registration_free_days: '4',
-      audience_capacity: '15',
-      tickets_redeemable_credits_enabled: false,
-      tickets_redeemable_credits_amount: '5',
-      food_coupon_enabled: false,
-      spot_fee_credits: '5',
-      food_coupon_value_cents: '500',
-      food_coupon_expires_hours: '24',
-      max_attendees: '',
-      cancellation_hours: '4',
-      open_registration_now: true,
-      registration_opens_at: ''
-    })
-    setLanguageInput('')
+    setFormData(emptyEventFormValues())
     setVarietyArtTypes([])
-    setEditVarietyOpen(false)
+    setTicketTiers([])
+    setIsRecurring(false)
+    setVenueRequestPrefill(null)
+    setEventbriteOpen(false)
     setEventbriteUrlInput('')
     setEventbriteImporting(false)
     setEventbriteImportNote(null)
     setEventbriteExisting(null)
+  }
+
+  /** A venue the organiser just requested: add it to the list and select it. */
+  function handleVenueRequested(venue: Venue) {
+    setVenues((prev) => [...prev, venue])
+    patchFormData({ venue_id: venue.id })
+  }
+
+  function closeCreateForm() {
+    setShowCreateForm(false)
+    resetFormData()
+  }
+
+  function closeEditForm() {
+    setShowEditForm(false)
+    setEditingEvent(null)
+    resetFormData()
   }
 
   function normalizeVenueName(value: string): string {
@@ -611,9 +552,25 @@ export default function EventManagementPage() {
     const localEnd = draft.endIso ? toLocalDateTimeString(new Date(draft.endIso)) : computeEndTime(localStart, 120)
     const durationMinutes = computeDurationMinutes(localStart, localEnd) || 120
     const primaryTicket = draft.tickets[0]
-    const ticketPrice = primaryTicket ? (primaryTicket.priceCents / 100).toFixed(2) : '0.00'
-    const ticketQuantity = String(primaryTicket?.quantity || 50)
     const matchedVenue = matchVenueFromImport(draft.venueName, draft.venueAddress)
+
+    // Bring over every Eventbrite ticket type when the database can store several;
+    // otherwise just the first, which is all a single-ticket event can hold.
+    const importableTickets = ticketUpgradeAvailable ? draft.tickets.slice(0, MAX_TICKET_TIERS) : draft.tickets.slice(0, 1)
+    const usedNames = new Set<string>()
+    const importedTiers = importableTickets.map((ticket, index) => {
+      // Ticket type names must be unique in the app; Eventbrite does not require that.
+      let name = (ticket.name || '').trim() || 'General Admission'
+      if (usedNames.has(name.toLowerCase())) name = `${name} (${index + 1})`
+      usedNames.add(name.toLowerCase())
+      return newTicketTierDraft({
+        name,
+        price: (ticket.priceCents / 100).toFixed(2),
+        quantity: String(ticket.quantity || 50),
+      })
+    })
+    const tiers = importedTiers.length > 0 ? importedTiers : [newTicketTierDraft({ price: '0.00', quantity: '50' })]
+    setTicketTiers(tiers)
 
     setFormData((prev) => ({
       ...prev,
@@ -624,10 +581,6 @@ export default function EventManagementPage() {
       tickets_enabled: true,
       external_event: false,
       external_ticket_url: draft.eventbriteUrl,
-      ticket_name: primaryTicket?.name || 'General Admission',
-      ticket_price: ticketPrice,
-      ticket_quantity: ticketQuantity,
-      audience_capacity: ticketQuantity,
       credits_required: '0',
       date: localStart,
       end_time: localEnd,
@@ -638,25 +591,26 @@ export default function EventManagementPage() {
       poster_url: draft.posterUrl || '',
     }))
 
-    const extraTickets = draft.tickets.slice(1)
     const notes: string[] = []
     if (draft.source === 'public_page') {
       notes.push('Details came from the public Eventbrite page. Double-check times and ticket price.')
     }
-    if (extraTickets.length > 0) {
+    if (draft.tickets.length > tiers.length) {
       notes.push(
-        `Eventbrite has ${draft.tickets.length} ticket types. We loaded ${primaryTicket?.name || 'General Admission'} — edit price and quantity before creating.`
+        tiers.length === 1
+          ? `Eventbrite has ${draft.tickets.length} ticket types. We loaded ${primaryTicket?.name || 'General Admission'} — check the price and quantity before creating.`
+          : `Eventbrite has ${draft.tickets.length} ticket types. We loaded the first ${tiers.length} — check them before creating.`
       )
+    } else if (tiers.length > 1) {
+      notes.push(`Loaded ${tiers.length} ticket types from Eventbrite. Check the prices and quantities before creating.`)
     } else {
-      notes.push('In-app tickets are on by default. You can change the price, quantity, or sell on Eventbrite instead.')
+      notes.push('Tickets are set to sell in the app. You can change the price and quantity, or choose "Sold elsewhere" to sell on Eventbrite instead.')
     }
     if (matchedVenue) {
       notes.push(`Matched venue: ${matchedVenue.name}.`)
     } else if (draft.venueName) {
       notes.push(`Eventbrite venue: ${draft.venueName}${draft.venueAddress ? ` — ${draft.venueAddress}` : ''}. Pick a matching venue or request it.`)
-      setShowVenueRequestForm(true)
-      setVenueRequestName(draft.venueName)
-      setVenueRequestAddress(draft.venueAddress || '')
+      setVenueRequestPrefill({ name: draft.venueName, address: draft.venueAddress || '' })
     } else {
       notes.push('No venue was found on Eventbrite. Pick one below.')
     }
@@ -707,75 +661,164 @@ export default function EventManagementPage() {
     }
   }
 
+  /** "Venue name, address" for the selected venue — stored on the event as its location text. */
+  function selectedVenueLocation(): string {
+    const selectedVenue = venues.find((v) => v.id === formData.venue_id)
+    return selectedVenue ? `${selectedVenue.name}, ${selectedVenue.address}` : ''
+  }
+
+  function varietyArtTypesPayload() {
+    return varietyArtTypes
+      .map((item) => ({
+        art_type_name: item.art_type_name.trim(),
+        slot_capacity: formData.variety_use_max_attendees
+          ? Math.max(1, Number(formData.max_attendees || 1))
+          : Math.max(1, Number(item.slot_capacity || 1)),
+      }))
+      .filter((item) => item.art_type_name.length > 0)
+      .slice(0, 5)
+  }
+
+  /**
+   * Checks what the browser's own field validation cannot. Returns the ticket
+   * types to save (null when tickets are not sold in the app) or the problem to show.
+   */
+  function validateEventForm(
+    options: { skipTickets?: boolean } = {},
+  ): { ok: true; ticketInputs: TicketTierInput[] | null } | { ok: false; error: string } {
+    if (!formData.venue_id) return { ok: false, error: 'Please select a venue' }
+
+    const ticketMode = options.skipTickets ? 'none' : eventTicketMode(formData)
+    if (ticketMode === 'external' && !formData.external_ticket_url.trim()) {
+      return { ok: false, error: 'Please provide an external ticket link' }
+    }
+
+    let ticketInputs: TicketTierInput[] | null = null
+    if (ticketMode === 'in_app') {
+      const startDate = formData.date ? new Date(formData.date) : null
+      const result = validateTicketTierDrafts(ticketTiers, {
+        forceFree: formData.tickets_redeemable_credits_enabled,
+        eventStartIso: startDate && !Number.isNaN(startDate.getTime()) ? startDate.toISOString() : null,
+      })
+      if (!result.ok) return result
+      ticketInputs = result.tiers
+    }
+
+    if (formData.is_multilingual && normalizeLanguages().length < 2) {
+      return { ok: false, error: 'Add at least one additional language for multilingual events.' }
+    }
+
+    const isVarietyOpenMic =
+      formData.event_type === 'open_mic' && formData.open_mic_type === 'variety_arts_open_mic'
+    if (isVarietyOpenMic) {
+      const validity = validateVarietyTypes()
+      if (!validity.ok) return { ok: false, error: validity.error || 'Please fix variety slot configuration' }
+    }
+
+    return { ok: true, ticketInputs }
+  }
+
+  /** Event columns that are written the same way when creating and when updating. */
+  function buildEventFields(location: string, ticketInputs: TicketTierInput[] | null) {
+    const isBookedShow = formData.event_type === 'booked_show'
+    const ticketMode = eventTicketMode(formData)
+    const isTicketed = ticketMode !== 'none'
+    const endTimeValue = formData.end_time || computeEndTime(formData.date, hoursToMinutes(formData.duration_hours))
+
+    // Tickets sold in the app: the audience capacity is the number of tickets on
+    // offer, so organisers set one number instead of two that can disagree.
+    let audienceCapacity = 0
+    if (ticketMode === 'in_app' && ticketInputs) audienceCapacity = totalTicketCapacity(ticketInputs)
+    else if (ticketMode === 'external') audienceCapacity = parseInt(formData.audience_capacity || '15')
+
+    return {
+      title: formData.title,
+      description: formData.description,
+      theme: formData.theme || null,
+      rating: formData.rating || '18+',
+      event_type: formData.event_type || 'open_mic',
+      open_mic_type: formData.event_type === 'open_mic' ? (formData.open_mic_type || 'comedy_open_mic') : null,
+      variety_use_max_attendees:
+        formData.event_type === 'open_mic' && formData.open_mic_type === 'variety_arts_open_mic'
+          ? !!formData.variety_use_max_attendees
+          : false,
+      is_multilingual: !!formData.is_multilingual,
+      languages: normalizeLanguages(),
+      tickets_enabled: !!formData.tickets_enabled,
+      external_event: !!formData.external_event,
+      external_ticket_url: formData.tickets_enabled && formData.external_event
+        ? formData.external_ticket_url || null
+        : null,
+      date: new Date(formData.date).toISOString(),
+      end_time: endTimeValue ? new Date(endTimeValue).toISOString() : null,
+      venue_id: formData.venue_id || null,
+      location,
+      credits_required: isBookedShow ? 0 : parseInt(formData.credits_required),
+      ...earlyRegistrationFreePayload({
+        eventType: formData.event_type,
+        enabled: formData.early_registration_free_enabled,
+        days: formData.early_registration_free_days,
+      }),
+      audience_capacity: audienceCapacity,
+      audience_deposit_credits: isTicketed && formData.tickets_redeemable_credits_enabled
+        ? parseInt(formData.tickets_redeemable_credits_amount || '5')
+        : 0,
+      food_coupon_enabled: !isBookedShow && !!formData.food_coupon_enabled,
+      spot_fee_credits: !isBookedShow && formData.food_coupon_enabled ? parseInt(formData.spot_fee_credits || '0') : 0,
+      food_coupon_value_cents: !isBookedShow && formData.food_coupon_enabled ? parseInt(formData.food_coupon_value_cents || '0') : 0,
+      food_coupon_expires_hours: !isBookedShow && formData.food_coupon_enabled ? parseInt(formData.food_coupon_expires_hours || '24') : 24,
+      max_attendees: formData.max_attendees ? parseInt(formData.max_attendees) : null,
+      // Open mics: spot cancellation policy. Booked shows: ticket cancellation policy (defaults to 24h).
+      cancellation_hours: parseInt(formData.cancellation_hours) || (isBookedShow ? 24 : 4),
+      registration_opens_at: formData.open_registration_now
+        ? null
+        : formData.registration_opens_at
+          ? new Date(formData.registration_opens_at).toISOString()
+          : null,
+    }
+  }
+
+  /** Saves the event's ticket types and says so if an optional setting could not be stored. */
+  async function saveTicketTypes(eventId: string, ticketInputs: TicketTierInput[] | null) {
+    if (!ticketInputs) return
+    const { extrasSaved } = await saveEventTicketTiers(supabase, eventId, ticketInputs)
+    if (!extrasSaved) {
+      toast.warning(
+        'Ticket names, prices and quantities were saved. Descriptions, sales dates, per-order limits and pausing were not — the ticket upgrade has not been set up yet.',
+        { duration: 8000 },
+      )
+    }
+  }
+
   async function handleCreateEvent(e: React.FormEvent) {
     e.preventDefault()
+    if (quota && !quota.canCreate) {
+      toast.error(
+        `You've used all ${quota.limit} of your events. Cancel one you no longer need, or apply to become an event creator for unlimited events.`,
+      )
+      return
+    }
     setSubmitting(true)
 
     try {
       const { data: { user } } = await supabase.auth.getUser()
       if (!user) throw new Error('Not authenticated')
 
-      // Get venue address if venue is selected
-      let location = ''
-      if (formData.venue_id) {
-        const selectedVenue = venues.find(v => v.id === formData.venue_id)
-        if (selectedVenue) {
-          location = `${selectedVenue.name}, ${selectedVenue.address}`
-        }
-      }
-
-      if (!formData.venue_id) {
-        toast.error('Please select a venue')
-        setSubmitting(false)
+      // A series is created without tickets; they are added per date afterwards.
+      const validation = validateEventForm({ skipTickets: isRecurring })
+      if (!validation.ok) {
+        toast.error(validation.error)
         return
       }
 
-      if (formData.tickets_enabled && formData.external_event && !formData.external_ticket_url) {
-        toast.error('Please provide an external ticket link')
-        setSubmitting(false)
-        return
-      }
-
-      if (formData.tickets_enabled && !formData.external_event) {
-        const priceValue = parseFloat(formData.ticket_price)
-        const minAllowedPrice = 0
-        if (!Number.isFinite(priceValue) || priceValue < minAllowedPrice) {
-          toast.error('Please provide a valid ticket price. Use 0 for free tickets.')
-          setSubmitting(false)
-          return
-        }
-        if (!parseInt(formData.ticket_quantity)) {
-          const fallback = parseInt(formData.audience_capacity || '50') || 50
-          setFormData((prev) => ({ ...prev, ticket_quantity: fallback.toString() }))
-        }
-      }
-
-      if (formData.is_multilingual && normalizeLanguages().length < 2) {
-        toast.error('Add at least one additional language for multilingual events.')
-        setSubmitting(false)
-        return
-      }
-
+      const location = selectedVenueLocation()
       const isVarietyOpenMic =
         formData.event_type === 'open_mic' && formData.open_mic_type === 'variety_arts_open_mic'
-      if (isVarietyOpenMic) {
-        const validity = validateVarietyTypes()
-        if (!validity.ok) {
-          toast.error(validity.error || 'Please fix variety slot configuration')
-          setSubmitting(false)
-          return
-        }
-      }
-
-      const durationMinutes = hoursToMinutes(formData.duration_hours)
-      const endTimeValue = formData.end_time || computeEndTime(formData.date, durationMinutes)
-      const endTimeIso = endTimeValue ? new Date(endTimeValue).toISOString() : null
 
       // ── Recurring series path ───────────────────────────────────────────────
       if (isRecurring) {
         if (!recurrenceConfig.start_time_local) {
           toast.error('Please set a start time for the recurring series')
-          setSubmitting(false)
           return
         }
         const { data: sessionData } = await supabase.auth.getSession()
@@ -803,19 +846,9 @@ export default function EventManagementPage() {
             open_mic_type: formData.event_type === 'open_mic' ? (formData.open_mic_type || 'comedy_open_mic') : null,
             rating: formData.rating || '18+',
             theme: formData.theme || null,
-            duration_minutes: durationMinutes,
+            duration_minutes: hoursToMinutes(formData.duration_hours),
             start_from: new Date(formData.date).toISOString(),
-            art_types: isVarietyOpenMic
-              ? (varietyArtTypes
-                  .map((item) => ({
-                    art_type_name: item.art_type_name.trim(),
-                    slot_capacity: formData.variety_use_max_attendees
-                      ? Math.max(1, Number(formData.max_attendees || 1))
-                      : Math.max(1, Number(item.slot_capacity || 1)),
-                  }))
-                  .filter((item) => item.art_type_name.length > 0)
-                  .slice(0, 5))
-              : [],
+            art_types: isVarietyOpenMic ? varietyArtTypesPayload() : [],
             variety_use_max_attendees: isVarietyOpenMic ? !!formData.variety_use_max_attendees : false,
           }),
         })
@@ -827,68 +860,21 @@ export default function EventManagementPage() {
 
         const { eventIds } = await res.json()
         toast.success(`Recurring series created with ${eventIds?.length ?? 0} upcoming occurrences!`)
-        setShowCreateForm(false)
-        setCreateStep('details')
-        setIsRecurring(false)
-        resetFormData()
+        closeCreateForm()
         loadEvents()
+        void refreshOwnEventCount()
         return
       }
       // ── End recurring series path ───────────────────────────────────────────
 
-      const isBookedShow = formData.event_type === 'booked_show'
-      const isTicketed = formData.tickets_enabled
-      const normalizedLanguages = normalizeLanguages()
       const slugBase = buildEventSlugBase(formData.title, location, new Date(formData.date).toISOString())
       const slug = await getUniqueEventSlug(slugBase)
       const eventData = {
         slug,
-        title: formData.title,
-        description: formData.description,
-        theme: formData.theme || null,
-        rating: formData.rating || '18+',
-        event_type: formData.event_type || 'open_mic',
-        open_mic_type: formData.event_type === 'open_mic' ? (formData.open_mic_type || 'comedy_open_mic') : null,
-        variety_use_max_attendees:
-          formData.event_type === 'open_mic' && formData.open_mic_type === 'variety_arts_open_mic'
-            ? !!formData.variety_use_max_attendees
-            : false,
-        is_multilingual: !!formData.is_multilingual,
-        languages: normalizedLanguages,
-        tickets_enabled: !!formData.tickets_enabled,
-        external_event: !!formData.external_event,
-        external_ticket_url: formData.tickets_enabled && formData.external_event
-          ? formData.external_ticket_url || null
-          : null,
+        ...buildEventFields(location, validation.ticketInputs),
         eventbrite_id: formData.eventbrite_id || null,
         eventbrite_url: formData.eventbrite_url || null,
         poster_url: formData.poster_url || null,
-        date: new Date(formData.date).toISOString(),
-        end_time: endTimeIso,
-        venue_id: formData.venue_id || null,
-        location: location,
-        credits_required: isBookedShow ? 0 : parseInt(formData.credits_required),
-        ...earlyRegistrationFreePayload({
-          eventType: formData.event_type,
-          enabled: formData.early_registration_free_enabled,
-          days: formData.early_registration_free_days,
-        }),
-        audience_capacity: isTicketed ? parseInt(formData.audience_capacity || '15') : 0,
-        audience_deposit_credits: isTicketed && formData.tickets_redeemable_credits_enabled
-          ? parseInt(formData.tickets_redeemable_credits_amount || '5')
-          : 0,
-        food_coupon_enabled: !isBookedShow && !!formData.food_coupon_enabled,
-        spot_fee_credits: !isBookedShow && formData.food_coupon_enabled ? parseInt(formData.spot_fee_credits || '0') : 0,
-        food_coupon_value_cents: !isBookedShow && formData.food_coupon_enabled ? parseInt(formData.food_coupon_value_cents || '0') : 0,
-        food_coupon_expires_hours: !isBookedShow && formData.food_coupon_enabled ? parseInt(formData.food_coupon_expires_hours || '24') : 24,
-        max_attendees: formData.max_attendees ? parseInt(formData.max_attendees) : null,
-        // Open mics: spot cancellation policy. Booked shows: ticket cancellation policy (defaults to 24h).
-        cancellation_hours: parseInt(formData.cancellation_hours) || (isBookedShow ? 24 : 4),
-        registration_opens_at: formData.open_registration_now 
-          ? null 
-          : formData.registration_opens_at 
-            ? new Date(formData.registration_opens_at).toISOString() 
-            : null,
         created_by: user.id,
         host_user_id: user.id,
         // Community approval flow is controlled by a super-admin debug toggle.
@@ -906,6 +892,8 @@ export default function EventManagementPage() {
         if (String(error.code) === '23505' && String(error.message || '').includes('eventbrite')) {
           throw new Error('This Eventbrite event is already in the app.')
         }
+        const creationError = describeEventCreationError(error)
+        if (creationError) throw new Error(creationError)
         throw error
       }
 
@@ -915,20 +903,15 @@ export default function EventManagementPage() {
         throw artTypeError
       }
 
-      if (formData.tickets_enabled && !formData.external_event) {
-        const ticketPrice = Math.round(parseFloat(formData.ticket_price) * 100)
-        const ticketQuantity = parseInt(formData.ticket_quantity) || parseInt(formData.audience_capacity || '50') || 50
-        const { error: ticketError } = await supabase.from('event_tickets').insert({
-          event_id: data.id,
-          name: (formData.ticket_name || 'General Admission').trim() || 'General Admission',
-          price_cents: ticketPrice,
-          quantity: ticketQuantity,
-          sold: 0,
-        })
-        if (ticketError) {
-          console.error('Error saving ticket price:', ticketError)
-          throw ticketError
-        }
+      // The event exists from here on. If its tickets fail to save, say so and
+      // carry on rather than leaving the form open, where a retry would create a
+      // second copy of the event.
+      let ticketSaveError: string | null = null
+      try {
+        await saveTicketTypes(data.id, validation.ticketInputs)
+      } catch (ticketError) {
+        console.error('Error saving ticket types:', ticketError)
+        ticketSaveError = ticketError instanceof Error ? ticketError.message : 'Unknown error'
       }
 
       if (communitySubmissionEnabled && userRole !== 'admin') {
@@ -975,6 +958,7 @@ export default function EventManagementPage() {
         }
 
         // Notify community admins in the background (does not block create confirmation).
+        const submittedTitle = formData.title
         void (async () => {
           try {
             if (primaryCommunityId) {
@@ -988,7 +972,7 @@ export default function EventManagementPage() {
                   p_user_id: admin.user_id,
                   p_type: 'event_pending_approval',
                   p_title: 'New Event Awaiting Approval',
-                  p_message: `"${(formData as any).title}" has been submitted and is waiting for your review.`,
+                  p_message: `"${submittedTitle}" has been submitted and is waiting for your review.`,
                   p_related_booking_id: null,
                   p_related_event_id: data.id,
                 }).then(null, () => null)
@@ -999,15 +983,19 @@ export default function EventManagementPage() {
       }
 
       const isLiveNow = userRole === 'admin' || !communitySubmissionEnabled
-      if (isLiveNow) {
+      if (ticketSaveError) {
+        toast.error(
+          `Event created, but its tickets could not be saved: ${ticketSaveError} Open the event and choose Edit details to add them.`,
+          { duration: 10000 },
+        )
+      } else if (isLiveNow) {
         toast.success('Event created successfully!')
       } else {
         toast.success('Event submitted for review! You\'ll be notified within 24 hours once approved.')
       }
-      setShowCreateForm(false)
-      setCreateStep('details')
-      resetFormData()
+      closeCreateForm()
       void loadEvents()
+      void refreshOwnEventCount()
 
       // Link remaining communities and send member push when auto-approved (server-side).
       void (async () => {
@@ -1041,83 +1029,105 @@ export default function EventManagementPage() {
   }
 
   async function handleEditEvent(event: Event) {
-    setEditingEvent(event)
-    const eventDate = new Date(event.date)
+    const { data: freshEvent, error: freshError } = await supabase
+      .from('events')
+      .select('*')
+      .eq('id', event.id)
+      .single()
+    if (freshError) {
+      const migrationError = describeEarlyRegistrationSaveError(freshError)
+      if (migrationError) toast.error(migrationError)
+    }
+    const source = (freshEvent || event) as Event
+    if (freshEvent && !('early_registration_free_enabled' in freshEvent)) {
+      toast.error(
+        'Early-registration fields are missing in the database. Run sql/early_registration_free_migration.sql in Supabase.'
+      )
+    }
+
+    const eventDate = new Date(source.date)
     const localDateTime = toLocalDateTimeString(eventDate)
     
-    const regOpensAt = event.registration_opens_at
-      ? toLocalDateTimeString(new Date(event.registration_opens_at))
+    const regOpensAt = source.registration_opens_at
+      ? toLocalDateTimeString(new Date(source.registration_opens_at))
       : ''
 
-    const endTimeValue = (event as any).end_time
-      ? toLocalDateTimeString(new Date((event as any).end_time))
+    const endTimeValue = (source as any).end_time
+      ? toLocalDateTimeString(new Date((source as any).end_time))
       : computeEndTime(localDateTime, 120)
     const durationMinutes = computeDurationMinutes(localDateTime, endTimeValue) || 120
 
-    // Load venue_id if it exists
-    let venueId = ''
-    if ((event as any).venue_id) {
-      venueId = (event as any).venue_id
+    let tiers: TicketTier[] = []
+    try {
+      tiers = await loadEventTicketTiers(supabase, source.id)
+    } catch (tierError) {
+      // Do not open the form without the real tickets: saving it would replace them.
+      console.error('Error loading ticket types:', tierError)
+      toast.error('Could not load this event\'s tickets. Please try again.')
+      return
     }
-
-    const { data: ticketData } = await supabase
-      .from('event_tickets')
-      .select('price_cents, quantity')
-      .eq('event_id', event.id)
-      .maybeSingle()
 
     const { data: artTypeData } = await supabase
       .from('event_art_types')
       .select('id, art_type_name, slot_capacity')
-      .eq('event_id', event.id)
+      .eq('event_id', source.id)
       .order('created_at', { ascending: true })
 
-    const ticketsEnabled = !!(event as any).tickets_enabled
+    const ticketsEnabled = !!(source as any).tickets_enabled
+    const externalEvent = !!(source as any).external_event
+    const audienceCapacity = Number((source as any).audience_capacity ?? 15) || 0
 
-    // Default ticket price/quantity: use DB values when available, otherwise fall back to
-    // audience capacity so the user doesn't have to re-enter obvious defaults.
-    const defaultAudienceCap = ((event as any).audience_capacity ?? 15).toString()
-    const defaultTicketPrice = ticketData ? (ticketData.price_cents / 100).toFixed(2) : ''
-    const defaultTicketQty = ticketData ? ticketData.quantity.toString() : defaultAudienceCap
+    let tierDrafts = tiers.map(ticketTierToDraft)
+    if (ticketsEnabled && !externalEvent) {
+      if (tierDrafts.length === 1 && tiers[0].price_cents === 0 && audienceCapacity > 0) {
+        // A single free ticket is reserved through RSVPs, which are capped by the
+        // event's audience capacity rather than the ticket quantity. Show that
+        // number so saving keeps the cap the event has actually had.
+        tierDrafts[0].quantity = String(Math.max(tiers[0].sold, audienceCapacity))
+      }
+      if (tierDrafts.length === 0) {
+        // Tickets were switched on without a ticket row: that has behaved as a free RSVP.
+        tierDrafts = [newTicketTierDraft({ price: '0', quantity: String(audienceCapacity > 0 ? audienceCapacity : 50) })]
+      }
+    }
 
+    const earlyRegistration = earlyRegistrationFreeFormValues(source)
+
+    setEditingEvent(source)
     setFormData({
-      title: event.title,
-      description: event.description || '',
-      theme: event.theme || '',
-      rating: (event as any).rating || '18+',
-      event_type: (event as any).event_type || 'open_mic',
-      open_mic_type: (event as any).open_mic_type || 'comedy_open_mic',
-      variety_use_max_attendees: !!(event as any).variety_use_max_attendees,
-      is_multilingual: !!(event as any).is_multilingual,
-      languages: Array.isArray((event as any).languages) && (event as any).languages.length > 0
-        ? (event as any).languages
+      title: source.title,
+      description: source.description || '',
+      theme: source.theme || '',
+      rating: (source as any).rating || '18+',
+      event_type: (source as any).event_type || 'open_mic',
+      open_mic_type: (source as any).open_mic_type || 'comedy_open_mic',
+      variety_use_max_attendees: !!(source as any).variety_use_max_attendees,
+      is_multilingual: !!(source as any).is_multilingual,
+      languages: Array.isArray((source as any).languages) && (source as any).languages.length > 0
+        ? (source as any).languages
         : ['English'],
       tickets_enabled: ticketsEnabled,
-      external_event: !!(event as any).external_event,
-      external_ticket_url: (event as any).external_ticket_url || '',
-      ticket_name: 'General Admission',
-      ticket_price: defaultTicketPrice,
-      ticket_quantity: defaultTicketQty,
-      eventbrite_id: event.eventbrite_id || '',
-      eventbrite_url: event.eventbrite_url || '',
-      poster_url: event.poster_url || '',
+      external_event: externalEvent,
+      external_ticket_url: (source as any).external_ticket_url || '',
+      eventbrite_id: source.eventbrite_id || '',
+      eventbrite_url: source.eventbrite_url || '',
+      poster_url: source.poster_url || '',
       date: localDateTime,
       end_time: endTimeValue,
       duration_hours: minutesToHoursString(durationMinutes),
-      venue_id: venueId,
-      credits_required: event.credits_required.toString(),
-      early_registration_free_enabled: !!event.early_registration_free_enabled,
-      early_registration_free_days: String(event.early_registration_free_days || 4),
-      audience_capacity: ((event as any).audience_capacity ?? 15).toString(),
-      tickets_redeemable_credits_enabled: Number((event as any).audience_deposit_credits || 0) > 0,
-      tickets_redeemable_credits_amount: (((event as any).audience_deposit_credits ?? 5) || 5).toString(),
-      food_coupon_enabled: !!(event as any).food_coupon_enabled,
-      spot_fee_credits: ((event as any).spot_fee_credits ?? 5).toString(),
-      food_coupon_value_cents: ((event as any).food_coupon_value_cents ?? 500).toString(),
-      food_coupon_expires_hours: ((event as any).food_coupon_expires_hours ?? 24).toString(),
-      max_attendees: event.max_attendees ? event.max_attendees.toString() : '',
-      cancellation_hours: event.cancellation_hours.toString(),
-      open_registration_now: !event.registration_opens_at,
+      venue_id: (source as any).venue_id || '',
+      credits_required: source.credits_required.toString(),
+      ...earlyRegistration,
+      audience_capacity: ((source as any).audience_capacity ?? 15).toString(),
+      tickets_redeemable_credits_enabled: Number((source as any).audience_deposit_credits || 0) > 0,
+      tickets_redeemable_credits_amount: (((source as any).audience_deposit_credits ?? 5) || 5).toString(),
+      food_coupon_enabled: !!(source as any).food_coupon_enabled,
+      spot_fee_credits: ((source as any).spot_fee_credits ?? 5).toString(),
+      food_coupon_value_cents: ((source as any).food_coupon_value_cents ?? 500).toString(),
+      food_coupon_expires_hours: ((source as any).food_coupon_expires_hours ?? 24).toString(),
+      max_attendees: source.max_attendees ? source.max_attendees.toString() : '',
+      cancellation_hours: source.cancellation_hours.toString(),
+      open_registration_now: !source.registration_opens_at,
       registration_opens_at: regOpensAt
     })
     setVarietyArtTypes(
@@ -1127,9 +1137,9 @@ export default function EventManagementPage() {
         slot_capacity: String(item.slot_capacity),
       }))
     )
-    setEditVarietyOpen(false)
-    // Auto-expand the ticket panel so existing settings are immediately visible
-    setEditTicketsOpen(ticketsEnabled)
+    setTicketTiers(tierDrafts)
+    setVenueRequestPrefill(null)
+    setSeriesEditScope('this')
     setShowEditForm(true)
   }
 
@@ -1148,115 +1158,29 @@ export default function EventManagementPage() {
         throw new Error('You can only edit events you created')
       }
 
-      // Get venue address for selected venue
-      let locationValue = ''
-      if (formData.venue_id) {
-        const selectedVenue = venues.find(v => v.id === formData.venue_id)
-        if (selectedVenue) {
-          locationValue = `${selectedVenue.name}, ${selectedVenue.address}`
-        }
-      }
-
-      if (!formData.venue_id) {
-        toast.error('Please select a venue')
-        setSubmitting(false)
+      const validation = validateEventForm()
+      if (!validation.ok) {
+        toast.error(validation.error)
         return
       }
 
-      if (formData.tickets_enabled && formData.external_event && !formData.external_ticket_url) {
-        toast.error('Please provide an external ticket link')
-        setSubmitting(false)
-        return
-      }
-
-      if (formData.tickets_enabled && !formData.external_event) {
-        const priceValue = parseFloat(formData.ticket_price)
-        const minAllowedPrice = 0
-        if (!Number.isFinite(priceValue) || priceValue < minAllowedPrice) {
-          toast.error('Please provide a valid ticket price. Use 0 for free tickets.')
-          setSubmitting(false)
-          return
-        }
-        if (!parseInt(formData.ticket_quantity)) {
-          const fallback = parseInt(formData.audience_capacity || '50') || 50
-          setFormData((prev) => ({ ...prev, ticket_quantity: fallback.toString() }))
-        }
-      }
-
-      if (formData.is_multilingual && normalizeLanguages().length < 2) {
-        toast.error('Add at least one additional language for multilingual events.')
-        setSubmitting(false)
-        return
-      }
-
+      const locationValue = selectedVenueLocation()
       const isVarietyOpenMic =
         formData.event_type === 'open_mic' && formData.open_mic_type === 'variety_arts_open_mic'
-      if (isVarietyOpenMic) {
-        const validity = validateVarietyTypes()
-        if (!validity.ok) {
-          toast.error(validity.error || 'Please fix variety slot configuration')
-          setSubmitting(false)
-          return
-        }
-      }
-
-      const durationMinutes = hoursToMinutes(formData.duration_hours)
-      const endTimeValue = formData.end_time || computeEndTime(formData.date, durationMinutes)
-      const endTimeIso = endTimeValue ? new Date(endTimeValue).toISOString() : null
 
       const previousMax = editingEvent.max_attendees ?? null
       const nextMax = formData.max_attendees ? parseInt(formData.max_attendees) : null
-      const isBookedShow = formData.event_type === 'booked_show'
-      const isTicketed = formData.tickets_enabled
-      const normalizedLanguages = normalizeLanguages()
       const slugBase = buildEventSlugBase(formData.title, locationValue, new Date(formData.date).toISOString())
       const slug = await getUniqueEventSlug(slugBase, editingEvent.id)
+      const earlyRegistration = earlyRegistrationFreePayload({
+        eventType: formData.event_type,
+        enabled: formData.early_registration_free_enabled,
+        days: formData.early_registration_free_days,
+      })
 
       const eventData = {
         slug,
-        title: formData.title,
-        description: formData.description,
-        theme: formData.theme || null,
-        rating: formData.rating || '18+',
-        event_type: formData.event_type || 'open_mic',
-        open_mic_type: formData.event_type === 'open_mic' ? (formData.open_mic_type || 'comedy_open_mic') : null,
-        variety_use_max_attendees:
-          formData.event_type === 'open_mic' && formData.open_mic_type === 'variety_arts_open_mic'
-            ? !!formData.variety_use_max_attendees
-            : false,
-        is_multilingual: !!formData.is_multilingual,
-        languages: normalizedLanguages,
-        tickets_enabled: !!formData.tickets_enabled,
-        external_event: !!formData.external_event,
-        external_ticket_url: formData.tickets_enabled && formData.external_event
-          ? formData.external_ticket_url || null
-          : null,
-        date: new Date(formData.date).toISOString(),
-        end_time: endTimeIso,
-        venue_id: formData.venue_id || null,
-        location: locationValue,
-        credits_required: isBookedShow ? 0 : parseInt(formData.credits_required),
-        ...earlyRegistrationFreePayload({
-          eventType: formData.event_type,
-          enabled: formData.early_registration_free_enabled,
-          days: formData.early_registration_free_days,
-        }),
-        audience_capacity: isTicketed ? parseInt(formData.audience_capacity || '15') : 0,
-        audience_deposit_credits: isTicketed && formData.tickets_redeemable_credits_enabled
-          ? parseInt(formData.tickets_redeemable_credits_amount || '5')
-          : 0,
-        food_coupon_enabled: !isBookedShow && !!formData.food_coupon_enabled,
-        spot_fee_credits: !isBookedShow && formData.food_coupon_enabled ? parseInt(formData.spot_fee_credits || '0') : 0,
-        food_coupon_value_cents: !isBookedShow && formData.food_coupon_enabled ? parseInt(formData.food_coupon_value_cents || '0') : 0,
-        food_coupon_expires_hours: !isBookedShow && formData.food_coupon_enabled ? parseInt(formData.food_coupon_expires_hours || '24') : 24,
-        max_attendees: nextMax,
-        // Open mics: spot cancellation policy. Booked shows: ticket cancellation policy (defaults to 24h).
-        cancellation_hours: parseInt(formData.cancellation_hours) || (isBookedShow ? 24 : 4),
-        registration_opens_at: formData.open_registration_now 
-          ? null 
-          : formData.registration_opens_at 
-            ? new Date(formData.registration_opens_at).toISOString() 
-            : null,
+        ...buildEventFields(locationValue, validation.ticketInputs),
         updated_at: new Date().toISOString()
       }
 
@@ -1277,23 +1201,26 @@ export default function EventManagementPage() {
             occurrenceNumber: occNum,
             scope: seriesEditScope,
             patch: eventData,
-            artTypes: isVarietyOpenMic
-              ? varietyArtTypes
-                  .map((item) => ({
-                    art_type_name: item.art_type_name.trim(),
-                    slot_capacity: formData.variety_use_max_attendees
-                      ? Math.max(1, Number(formData.max_attendees || 1))
-                      : Math.max(1, Number(item.slot_capacity || 1)),
-                  }))
-                  .filter((item) => item.art_type_name.length > 0)
-                  .slice(0, 5)
-              : undefined,
+            artTypes: isVarietyOpenMic ? varietyArtTypesPayload() : undefined,
           }),
         })
         if (!res.ok) {
           const errBody = await res.json().catch(() => ({}))
-          throw new Error(errBody.error || 'Failed to update series')
+          throw new Error(
+            describeEarlyRegistrationSaveError(errBody) || errBody.error || 'Failed to update series'
+          )
         }
+
+        const { error: earlyError } = await supabase
+          .from('events')
+          .update(earlyRegistration)
+          .eq('id', editingEvent.id)
+        if (earlyError) {
+          throw new Error(describeEarlyRegistrationSaveError(earlyError) || earlyError.message)
+        }
+
+        // Ticket types belong to one date, so they are saved for the date being edited.
+        await saveTicketTypes(editingEvent.id, validation.ticketInputs)
 
         toast.success(
           seriesEditScope === 'this'
@@ -1302,7 +1229,7 @@ export default function EventManagementPage() {
             ? 'This and all following occurrences updated.'
             : 'All occurrences updated.'
         )
-        setShowEditForm(false)
+        closeEditForm()
         loadEvents()
         return
       }
@@ -1314,7 +1241,15 @@ export default function EventManagementPage() {
 
       if (error) {
         console.error('Error updating event:', error)
-        throw error
+        throw new Error(describeEarlyRegistrationSaveError(error) || error.message)
+      }
+
+      const { error: earlyError } = await supabase
+        .from('events')
+        .update(earlyRegistration)
+        .eq('id', editingEvent.id)
+      if (earlyError) {
+        throw new Error(describeEarlyRegistrationSaveError(earlyError) || earlyError.message)
       }
 
       const artTypeError = await saveEventArtTypes(editingEvent.id)
@@ -1323,23 +1258,7 @@ export default function EventManagementPage() {
         throw artTypeError
       }
 
-      if (formData.tickets_enabled && !formData.external_event) {
-        const ticketPrice = Math.round(parseFloat(formData.ticket_price) * 100)
-        const ticketQuantity = parseInt(formData.ticket_quantity) || parseInt(formData.audience_capacity || '50') || 50
-        const { error: ticketError } = await supabase.from('event_tickets').upsert(
-          {
-            event_id: editingEvent.id,
-            name: 'General Admission',
-            price_cents: ticketPrice,
-            quantity: ticketQuantity,
-          },
-          { onConflict: 'event_id' }
-        )
-        if (ticketError) {
-          console.error('Error saving ticket price:', ticketError)
-          throw ticketError
-        }
-      }
+      await saveTicketTypes(editingEvent.id, validation.ticketInputs)
 
       const isVarietyForPromotions =
         formData.event_type === 'open_mic' && formData.open_mic_type === 'variety_arts_open_mic'
@@ -1362,9 +1281,7 @@ export default function EventManagementPage() {
       }
 
       toast.success('Event updated successfully!')
-      setShowEditForm(false)
-      setEditingEvent(null)
-      resetFormData()
+      closeEditForm()
       loadEvents()
 
       // Invalidate public page caches so the events listing reflects the change
@@ -1379,7 +1296,7 @@ export default function EventManagementPage() {
       }
     } catch (error: any) {
       console.error('Full error:', error)
-      toast.error('Error: ' + error.message)
+      toast.error('Error: ' + (describeEarlyRegistrationSaveError(error) || error.message))
     } finally {
       setSubmitting(false)
     }
@@ -1428,8 +1345,18 @@ export default function EventManagementPage() {
           ? `${cancelledEvents} events cancelled and refunds processed.`
           : 'Event cancelled and refunds processed.'
       )
+      const manualRefunds = Number(data.ticketOrdersNeedingManualRefund || 0)
+      if (manualRefunds > 0) {
+        // Guest orders have no account to receive credits, so someone has to refund them.
+        toast.warning(
+          `${manualRefunds} ticket order${manualRefunds === 1 ? ' was' : 's were'} not refunded automatically and need a manual refund. Open the event to see which.`,
+          { duration: 12000 },
+        )
+      }
       setCancelTarget(null)
       loadEvents()
+      // A cancelled event no longer counts toward the creation limit.
+      void refreshOwnEventCount()
     } catch (error: any) {
       console.error('Error cancelling event:', error)
       toast.error('Error: ' + error.message)
@@ -1440,6 +1367,13 @@ export default function EventManagementPage() {
 
   async function handleDuplicateEvent(event: Event) {
     setOpenMenuId(null)
+    if (quota && !quota.canCreate) {
+      toast.error(
+        `You've used all ${quota.limit} of your events. Cancel one you no longer need, or apply to become an event creator for unlimited events.`,
+      )
+      return
+    }
+
     const eventDate = new Date(event.date)
     const localDateTime = toLocalDateTimeString(eventDate)
     const endTimeValue = (event as any).end_time
@@ -1447,11 +1381,12 @@ export default function EventManagementPage() {
       : computeEndTime(localDateTime, 120)
     const durationMinutes = computeDurationMinutes(localDateTime, endTimeValue) || 120
 
-    const { data: ticketData } = await supabase
-      .from('event_tickets')
-      .select('name, price_cents, quantity')
-      .eq('event_id', event.id)
-      .maybeSingle()
+    let tiers: TicketTier[] = []
+    try {
+      tiers = await loadEventTicketTiers(supabase, event.id)
+    } catch (tierError) {
+      console.error('Error loading ticket types:', tierError)
+    }
 
     const { data: artTypeData } = await supabase
       .from('event_art_types')
@@ -1459,6 +1394,7 @@ export default function EventManagementPage() {
       .eq('event_id', event.id)
       .order('created_at', { ascending: true })
 
+    resetFormData()
     setFormData({
       title: `${event.title} (Copy)`,
       description: event.description || '',
@@ -1474,9 +1410,6 @@ export default function EventManagementPage() {
       tickets_enabled: !!(event as any).tickets_enabled,
       external_event: !!(event as any).external_event,
       external_ticket_url: (event as any).external_ticket_url || '',
-      ticket_name: ticketData?.name || 'General Admission',
-      ticket_price: ticketData ? (ticketData.price_cents / 100).toFixed(2) : '',
-      ticket_quantity: ticketData ? ticketData.quantity.toString() : '',
       eventbrite_id: '',
       eventbrite_url: '',
       poster_url: event.poster_url || '',
@@ -1486,8 +1419,7 @@ export default function EventManagementPage() {
       duration_hours: minutesToHoursString(durationMinutes),
       venue_id: (event as any).venue_id || '',
       credits_required: event.credits_required.toString(),
-      early_registration_free_enabled: !!event.early_registration_free_enabled,
-      early_registration_free_days: String(event.early_registration_free_days || 4),
+      ...earlyRegistrationFreeFormValues(event),
       audience_capacity: ((event as any).audience_capacity ?? 15).toString(),
       tickets_redeemable_credits_enabled: Number((event as any).audience_deposit_credits || 0) > 0,
       tickets_redeemable_credits_amount: (((event as any).audience_deposit_credits ?? 5) || 5).toString(),
@@ -1506,10 +1438,13 @@ export default function EventManagementPage() {
         slot_capacity: String(item.slot_capacity),
       }))
     )
-    setCreateStep('details')
+    // Same ticket types as the original, with nothing sold and no sales dates.
+    const copiedTiers = duplicateTicketTierDrafts(tiers)
+    setTicketTiers(ticketUpgradeAvailable ? copiedTiers : copiedTiers.slice(0, 1))
     setShowCreateForm(true)
     toast.info('Fill in a new date and submit to create the duplicate event.')
   }
+
 
   useEffect(() => {
     if (!showEditForm) processedManageQueryRef.current.edit = undefined
@@ -1520,8 +1455,17 @@ export default function EventManagementPage() {
   }, [showCreateForm])
 
   useEffect(() => {
-    if (loading || events.length === 0) return
+    if (loading) return
     const params = new URLSearchParams(window.location.search)
+
+    // /events/manage?create=1 (from the dashboard and the nav) opens the create form straight away.
+    if (params.get('create') === '1' && !processedManageQueryRef.current.create && quota) {
+      processedManageQueryRef.current.create = true
+      router.replace('/events/manage', { scroll: false })
+      if (!showCreateForm && !showEditForm) openCreateForm()
+    }
+
+    if (events.length === 0) return
     const editId = params.get('edit')
     const dupId = params.get('duplicate')
 
@@ -1542,7 +1486,7 @@ export default function EventManagementPage() {
         router.replace('/events/manage', { scroll: false })
       }
     }
-  }, [loading, events, showEditForm, showCreateForm, router])
+  }, [loading, events, showEditForm, showCreateForm, router, quota])
 
   useEffect(() => {
     if (!openMenuId) return
@@ -1708,14 +1652,37 @@ export default function EventManagementPage() {
 <div className="max-w-7xl mx-auto px-4 py-6 sm:py-8 sm:px-6 lg:px-8">
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-6">
           <CardTitle className="text-2xl sm:text-3xl font-bold tracking-tight">My Events</CardTitle>
-          <Button onClick={() => {
-            setCreateStep('details')
-            resetFormData()
-            setShowCreateForm(true)
-          }}>
+          <Button onClick={openCreateForm} disabled={!!quota && !quota.canCreate}>
             + Create Event
           </Button>
         </div>
+
+        {/* Regular accounts get a fixed number of events; creators and admins never see this. */}
+        {quota && !quota.unlimited && (
+          <div
+            className={cn(
+              'mb-6 rounded-lg border-2 px-4 py-3 text-sm',
+              quota.canCreate
+                ? 'border-blue-200 bg-blue-50 text-blue-800'
+                : 'border-yellow-200 bg-yellow-50 text-yellow-800',
+            )}
+          >
+            <p className="font-semibold">
+              {quota.canCreate
+                ? `${quota.used} of ${quota.limit} events used`
+                : `You've used all ${quota.limit} of your events`}
+            </p>
+            <p className="mt-0.5">
+              {quota.canCreate
+                ? `You can create ${quota.remaining} more. Cancelled events don't count.`
+                : 'Cancel an event you no longer need to free up a spot.'}{' '}
+              <Link href="/apply-event-creator" className="font-semibold underline">
+                Apply to become an event creator
+              </Link>{' '}
+              for unlimited events.
+            </p>
+          </div>
+        )}
 
         {/* Tabs + list/calendar toggle */}
         <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as 'upcoming' | 'past')} className="mb-6">
@@ -1996,1577 +1963,163 @@ export default function EventManagementPage() {
           onConfirm={(scope) => void submitCancelEvent(scope)}
         />
 
-        {/* Create Event Modal */}
+        {/* Create and edit share one form (components/events/EventFormFields). */}
         {showCreateForm && (
-          <div className="app-modal-scrim fixed inset-0 bg-black bg-opacity-50 flex items-start sm:items-center justify-center overflow-y-auto px-4 pt-4">
-            <div className="bg-white rounded-lg shadow-xl max-w-2xl w-full p-6 my-4 sm:my-8 mt-4 sm:mt-8">
-              <h3 className="text-xl font-bold mb-4 text-gray-900">Create New Event</h3>
-
-              <form onSubmit={handleCreateEvent} className="space-y-4">
-                {createStep === 'details' && (
-                  <>
-                <div className="rounded-lg border border-orange-200 bg-orange-50 p-4 space-y-3">
-                  <div>
-                    <p className="text-sm font-semibold text-gray-900">Import from Eventbrite</p>
-                    <p className="text-xs text-gray-600 mt-1">
-                      Paste an Eventbrite event link to fill title, time, venue, poster, and tickets. You can edit everything before creating.
-                    </p>
-                  </div>
-                  <div className="flex flex-col sm:flex-row gap-2">
-                    <input
-                      type="url"
-                      value={eventbriteUrlInput}
-                      onChange={(e) => setEventbriteUrlInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault()
-                          void handleImportEventbrite()
-                        }
-                      }}
-                      placeholder="https://www.eventbrite.com/e/your-event-123456789"
-                      className="flex-1 px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent text-sm"
-                    />
-                    <Button
-                      type="button"
-                      onClick={() => void handleImportEventbrite()}
-                      disabled={eventbriteImporting}
-                    >
-                      {eventbriteImporting ? 'Importing...' : 'Import'}
-                    </Button>
-                  </div>
-                  {eventbriteExisting && (
-                    <div className="text-sm text-amber-900 bg-white/70 rounded-md p-3">
-                      This Eventbrite listing is already in the app as <span className="font-semibold">{eventbriteExisting.title}</span>.
-                      <Link href={`/events/${eventbriteExisting.id}`} className="ml-2 font-semibold underline">
-                        Open event
-                      </Link>
-                    </div>
-                  )}
-                  {formData.eventbrite_id && eventbriteImportNote && (
-                    <div className="flex gap-3 items-start text-sm text-gray-800 bg-white/70 rounded-md p-3">
-                      {formData.poster_url ? (
-                        <img
-                          src={formData.poster_url}
-                          alt=""
-                          className="h-16 w-12 rounded object-cover flex-shrink-0 border"
-                        />
-                      ) : null}
-                      <p>{eventbriteImportNote}</p>
-                    </div>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-2">
-                    Event Title *
-                  </label>
-                  <input
-                    type="text"
-                    value={formData.title}
-                    onChange={(e) => setFormData({ ...formData, title: e.target.value })}
-                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                    required
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-2">
-                    Description *
-                  </label>
-                  <textarea
-                    value={formData.description}
-                    onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                    rows={3}
-                    required
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-2">
-                    Theme (Optional)
-                  </label>
-                  <input
-                    type="text"
-                    value={formData.theme}
-                    onChange={(e) => setFormData({ ...formData, theme: e.target.value })}
-                    placeholder="e.g., Networking, Workshop, Social, etc."
-                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-2">
-                    Rating
-                  </label>
-                  <select
-                    value={formData.rating}
-                    onChange={(e) => setFormData({ ...formData, rating: e.target.value })}
-                    className="w-full px-4 py-2 border border-input bg-background rounded-md focus:outline-none focus:ring-2 focus:ring-ring"
-                  >
-                    <option value="18+">18+</option>
-                    <option value="All Ages">All Ages</option>
-                    <option value="16+">16+</option>
-                    <option value="13+">13+</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-2">
-                    Event Type
-                  </label>
-                  <div className="flex items-center gap-4">
-                    {[
-                      { value: 'open_mic', label: 'Open Mic' },
-                      { value: 'booked_show', label: 'Booked Show' },
-                    ].map((option) => (
-                      <label key={option.value} className="flex items-center gap-2 text-sm text-gray-700">
-                        <input
-                          type="radio"
-                          name="event_type"
-                          value={option.value}
-                          checked={formData.event_type === option.value}
-                          onChange={(e) => {
-                            const nextType = e.target.value
-                            setFormData({
-                              ...formData,
-                              event_type: nextType,
-                              open_mic_type: nextType === 'open_mic' ? (formData.open_mic_type || 'comedy_open_mic') : null as any,
-                              variety_use_max_attendees: nextType === 'open_mic' ? formData.variety_use_max_attendees : false,
-                              credits_required: nextType === 'booked_show' ? '0' : formData.credits_required || '5',
-                              cancellation_hours: nextType === 'booked_show' ? '24' : formData.cancellation_hours || '4',
-                            })
-                          }}
-                          className="h-4 w-4 text-blue-600 focus:ring-blue-500"
-                        />
-                        {option.label}
-                      </label>
-                    ))}
-                  </div>
-                </div>
-
-                {formData.event_type === 'open_mic' && (
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-2">
-                      Open Mic Type
-                    </label>
-                    <div className="flex items-center gap-4">
-                      {[
-                        { value: 'comedy_open_mic', label: 'Comedy Open Mic' },
-                        { value: 'variety_arts_open_mic', label: 'Variety Arts Open Mic' },
-                      ].map((option) => (
-                        <label key={option.value} className="flex items-center gap-2 text-sm text-gray-700">
-                          <input
-                            type="radio"
-                            name="open_mic_type"
-                            value={option.value}
-                            checked={formData.open_mic_type === option.value}
-                            onChange={(e) =>
-                              setFormData({
-                                ...formData,
-                                open_mic_type: e.target.value as any,
-                                variety_use_max_attendees: e.target.value === 'variety_arts_open_mic'
-                                  ? formData.variety_use_max_attendees
-                                  : false,
-                              })
-                            }
-                            className="h-4 w-4 text-blue-600 focus:ring-blue-500"
-                          />
-                          {option.label}
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {formData.event_type === 'open_mic' && formData.open_mic_type === 'variety_arts_open_mic' && (
-                  <div className="flex items-center justify-between gap-3">
-                    <p className="text-sm text-muted-foreground">Set art performance types and slot capacities.</p>
-                    <Button type="button" size="sm" variant="outline" onClick={() => setCreateStep('variety')}>
-                      Configure variety slots
-                    </Button>
-                  </div>
-                )}
-
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-2">
-                    Date & Time *
-                  </label>
-                  <input
-                    type="datetime-local"
-                    value={formData.date}
-                    onChange={(e) => {
-                      const nextDate = e.target.value
-                      const durationMinutes = hoursToMinutes(formData.duration_hours)
-                      const nextEndTime = computeEndTime(nextDate, durationMinutes)
-                      setFormData({ ...formData, date: nextDate, end_time: nextEndTime })
-                    }}
-                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                    required
-                  />
-                </div>
-
-                <div className="grid grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-2">
-                      Duration (hours)
-                    </label>
-                    <select
-                      value={formData.duration_hours}
-                      onChange={(e) => {
-                        const nextDuration = e.target.value
-                        const durationMinutes = hoursToMinutes(nextDuration)
-                        const nextEndTime = computeEndTime(formData.date, durationMinutes)
-                        setFormData({ ...formData, duration_hours: nextDuration, end_time: nextEndTime })
-                      }}
-                      className="w-full px-4 py-2 border border-input bg-background rounded-md focus:outline-none focus:ring-2 focus:ring-ring"
-                    >
-                      {[0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5, 5.5, 6].map((hours) => (
-                        <option key={hours} value={hours.toString()}>{hours} hr</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-2">
-                      End Time
-                    </label>
-                    <input
-                      type="datetime-local"
-                      value={formData.end_time}
-                      onChange={(e) => {
-                        const nextEnd = e.target.value
-                        const nextDuration = computeDurationMinutes(formData.date, nextEnd)
-                        setFormData({
-                          ...formData,
-                          end_time: nextEnd,
-                          duration_hours: nextDuration ? minutesToHoursString(nextDuration) : formData.duration_hours,
-                        })
-                      }}
-                      className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                    />
-                  </div>
-                </div>
-
-                {/* Recurring toggle */}
-                <div className="flex items-center gap-3">
-                  <input
-                    type="checkbox"
-                    id="create-recurring"
-                    checked={isRecurring}
-                    onChange={(e) => {
-                      setIsRecurring(e.target.checked)
-                      // Pre-fill day-of-week from the chosen date
-                      if (e.target.checked && formData.date) {
-                        const d = new Date(formData.date)
-                        setRecurrenceConfig((prev) => ({ ...prev, day_of_week: d.getDay() }))
-                      }
-                    }}
-                    className="h-4 w-4 rounded border-gray-300"
-                  />
-                  <label htmlFor="create-recurring" className="text-sm font-medium text-gray-700 cursor-pointer">
-                    Make this a recurring event
-                  </label>
-                </div>
-
-                {isRecurring && (
-                  <RecurrencePicker
-                    value={recurrenceConfig}
-                    onChange={setRecurrenceConfig}
-                    prefillDayOfWeek={formData.date ? new Date(formData.date).getDay() : undefined}
-                  />
-                )}
-
-                <div className="space-y-2">
-                  <Label htmlFor="create-venue">Venue *</Label>
-                  <select
-                    id="create-venue"
-                    value={formData.venue_id}
-                    onChange={(e) => setFormData({ ...formData, venue_id: e.target.value })}
-                    className="w-full px-4 py-2 border border-input bg-background rounded-md focus:outline-none focus:ring-2 focus:ring-ring"
-                    required
-                  >
-                    <option value="">Select a venue</option>
-                    {venues.map((venue) => (
-                      <option key={venue.id} value={venue.id}>
-                        {venue.name} - {venue.address}
-                      </option>
-                    ))}
-                  </select>
-
-                  {!showVenueRequestForm ? (
-                    <button
-                      type="button"
-                      onClick={() => setShowVenueRequestForm(true)}
-                      className="text-sm text-primary underline underline-offset-2 hover:opacity-80"
-                    >
-                      My venue isn&apos;t listed &mdash; request it
-                    </button>
-                  ) : (
-                    <div className="rounded-md border border-border p-3 space-y-3 bg-muted/30">
-                      <p className="text-sm font-medium">Request a new venue</p>
-                      <p className="text-xs text-muted-foreground">
-                        A community admin will review it. Your event will also be held for review.
-                      </p>
-                      <div className="space-y-2">
-                        <Input
-                          placeholder="Venue name *"
-                          value={venueRequestName}
-                          onChange={(e) => setVenueRequestName(e.target.value)}
-                        />
-                        <Input
-                          placeholder="Full address *"
-                          value={venueRequestAddress}
-                          onChange={(e) => setVenueRequestAddress(e.target.value)}
-                        />
-                      </div>
-                      <div className="flex gap-2 flex-wrap">
-                        <Button
-                          type="button"
-                          size="sm"
-                          disabled={venueRequestSubmitting || !venueRequestName.trim() || !venueRequestAddress.trim()}
-                          onClick={async () => {
-                            setVenueRequestSubmitting(true)
-                            try {
-                              const { data: sessionData } = await supabase.auth.getSession()
-                              const accessToken = sessionData.session?.access_token
-                              if (!accessToken) throw new Error('Not authenticated')
-                              const currentUser = (await supabase.auth.getUser()).data.user
-                              const { data: memberships } = await supabase
-                                .from('community_members')
-                                .select('community_id')
-                                .eq('user_id', currentUser?.id || '')
-                                .in('role', ['event_creator', 'co_admin', 'admin'])
-                                .limit(1)
-                              const communityId = (memberships || [])[0]?.community_id || null
-                              const res = await fetch('/api/venues/request', {
-                                method: 'POST',
-                                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
-                                body: JSON.stringify({ name: venueRequestName.trim(), address: venueRequestAddress.trim(), communityId }),
-                              })
-                              const json = await res.json()
-                              if (!res.ok) throw new Error(json.error || 'Failed to submit venue')
-                              setVenues(prev => [...prev, { id: json.venue.id, name: json.venue.name, address: json.venue.address }])
-                              setFormData(prev => ({ ...prev, venue_id: json.venue.id }))
-                              setShowVenueRequestForm(false)
-                              setVenueRequestName('')
-                              setVenueRequestAddress('')
-                              toast.success('Venue submitted for review and selected for this event.')
-                            } catch (err) {
-                              toast.error(err instanceof Error ? err.message : 'Failed to submit venue')
-                            } finally { setVenueRequestSubmitting(false) }
-                          }}
-                        >
-                          {venueRequestSubmitting ? 'Submitting…' : 'Submit Venue Request'}
-                        </Button>
-                        <Button type="button" size="sm" variant="outline" onClick={() => { setShowVenueRequestForm(false); setVenueRequestName(''); setVenueRequestAddress('') }}>Cancel</Button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* ── Performer Settings ─────────────────────── */}
-                <div className="border-t pt-4">
-                  <h4 className="text-base font-semibold text-gray-800 mb-4">Performer Settings</h4>
-                </div>
-
-                <div className="grid grid-cols-3 gap-4">
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-2">
-                      Credits Req'd *
-                    </label>
-                    <input
-                      type="number"
-                      value={formData.credits_required}
-                      onChange={(e) => setFormData({ ...formData, credits_required: e.target.value })}
-                      min="0"
-                      className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                      required
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-2">
-                      Max Attendees
-                    </label>
-                    <input
-                      type="number"
-                      value={formData.max_attendees}
-                      onChange={(e) => setFormData({ ...formData, max_attendees: e.target.value })}
-                      min="1"
-                      placeholder="Unlimited"
-                      className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-2">
-                      {formData.event_type === 'booked_show' ? 'Ticket Cancellation Hours *' : 'Cancel Hours *'}
-                    </label>
-                    <input
-                      type="number"
-                      value={formData.cancellation_hours}
-                      onChange={(e) => setFormData({ ...formData, cancellation_hours: e.target.value })}
-                      min="0"
-                      disabled={formData.event_type !== 'booked_show' && formData.tickets_enabled}
-                      className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                      required
-                    />
-                    <p className="text-xs text-gray-500 mt-1">
-                      {formData.event_type === 'booked_show'
-                        ? 'Hours before showtime that ticket buyers can cancel for a full credit refund (ticket cancellation policy)'
-                        : formData.tickets_enabled
-                          ? 'Not applicable for ticketed events'
-                          : 'Hours before event to allow spot cancellation with refund'}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="pt-2">
-                  <EarlyRegistrationFreeFields
-                    visible={formData.event_type === 'open_mic'}
-                    enabled={formData.early_registration_free_enabled}
-                    days={formData.early_registration_free_days}
-                    onChange={({ enabled, days }) =>
-                      setFormData({
-                        ...formData,
-                        early_registration_free_enabled: enabled,
-                        early_registration_free_days: days,
-                      })
+          <EventFormDialog
+            title="Create an event"
+            subtitle="Only the fields marked * are required. You can change everything later."
+            submitLabel={isRecurring ? 'Create series' : 'Create event'}
+            submittingLabel="Creating..."
+            submitting={submitting}
+            onSubmit={handleCreateEvent}
+            onClose={closeCreateForm}
+          >
+            <EventFormFields
+              mode="create"
+              values={formData}
+              onChange={patchFormData}
+              venues={venues}
+              onVenueRequested={handleVenueRequested}
+              venueRequestPrefill={venueRequestPrefill}
+              varietyArtTypes={varietyArtTypes}
+              onVarietyArtTypesChange={setVarietyArtTypes}
+              languageSuggestions={languageSuggestions}
+              ticketTiers={ticketTiers}
+              onTicketTiersChange={setTicketTiers}
+              ticketUpgradeAvailable={ticketUpgradeAvailable}
+              showSetupHints={userRole === 'admin'}
+              // A series creates many events at once, so it is for accounts without an event limit.
+              recurrence={
+                quota?.unlimited
+                  ? {
+                      enabled: isRecurring,
+                      onEnabledChange: setIsRecurring,
+                      config: recurrenceConfig,
+                      onConfigChange: setRecurrenceConfig,
                     }
-                  />
-                </div>
-
-                {formData.event_type === 'open_mic' && (
-                  <div className="border-t pt-4 space-y-3">
-                    <label className="flex items-center gap-2 text-sm text-gray-700">
-                      <input
-                        type="checkbox"
-                        checked={formData.food_coupon_enabled}
-                        onChange={(e) => setFormData({ ...formData, food_coupon_enabled: e.target.checked })}
-                        className="h-4 w-4 text-blue-600 focus:ring-blue-500"
-                      />
-                      Enable venue food coupon
-                    </label>
-                    {formData.food_coupon_enabled && (
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                        <div>
-                          <label className="block text-sm font-medium text-gray-700 mb-2">Spot fee credits</label>
-                          <input
-                            type="number"
-                            min="0"
-                            value={formData.spot_fee_credits}
-                            onChange={(e) => setFormData({ ...formData, spot_fee_credits: e.target.value })}
-                            className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-sm font-medium text-gray-700 mb-2">Coupon value (cents)</label>
-                          <input
-                            type="number"
-                            min="0"
-                            value={formData.food_coupon_value_cents}
-                            onChange={(e) => setFormData({ ...formData, food_coupon_value_cents: e.target.value })}
-                            className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-sm font-medium text-gray-700 mb-2">Coupon expiry (hours)</label>
-                          <input
-                            type="number"
-                            min="1"
-                            value={formData.food_coupon_expires_hours}
-                            onChange={(e) => setFormData({ ...formData, food_coupon_expires_hours: e.target.value })}
-                            className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                          />
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Multilingual + Open Registration stay under Performer Settings */}
-                <div className="border-t pt-4 space-y-3">
-                  <div className="space-y-2 rounded-lg border">
-                    <div className="px-3 pt-3 space-y-2">
-                      <label className="flex items-center gap-2 text-sm text-gray-700">
-                        <input
-                          type="checkbox"
-                          checked={formData.is_multilingual}
-                          onChange={(e) =>
-                            setFormData({
-                              ...formData,
-                              is_multilingual: e.target.checked,
-                              languages: e.target.checked ? formData.languages : ['English'],
-                            })
-                          }
-                          className="h-4 w-4 text-blue-600 focus:ring-blue-500"
-                        />
-                        Multilingual event
-                      </label>
-                      <p className="text-xs text-muted-foreground">
-                        Default language is English. Add more languages when multilingual is enabled.
-                      </p>
-                    </div>
-                    {formData.is_multilingual && (
-                      <div className="space-y-2 px-3 pb-3">
-                        {languageSuggestions.length > 0 && (
-                          <div className="flex flex-wrap gap-2">
-                            {languageSuggestions
-                              .filter((s) => !formData.languages.some((l) => l.toLowerCase() === s.toLowerCase()))
-                              .map((suggestion) => (
-                                <button
-                                  key={suggestion}
-                                  type="button"
-                                  onClick={() => setFormData((prev) => ({ ...prev, languages: [...prev.languages, suggestion] }))}
-                                  className="inline-flex items-center gap-1 rounded-full bg-blue-50 border border-blue-200 px-3 py-1 text-xs text-blue-700 hover:bg-blue-100 transition-colors"
-                                >
-                                  + {suggestion}
-                                </button>
-                              ))}
-                          </div>
-                        )}
-                        <div className="flex gap-2">
-                          <input
-                            type="text"
-                            value={languageInput}
-                            onChange={(e) => setLanguageInput(e.target.value)}
-                            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addLanguageTag() }}}
-                            placeholder="Add language"
-                            className="flex-1 px-3 py-2 border rounded-md text-sm"
-                          />
-                          <Button type="button" variant="outline" size="sm" onClick={addLanguageTag}>
-                            Add
-                          </Button>
-                        </div>
-                        <div className="flex flex-wrap gap-2">
-                          {formData.languages.map((lang) => (
-                            <span key={lang} className="inline-flex items-center gap-2 rounded-full border px-2 py-1 text-xs">
-                              {lang}
-                              {lang.toLowerCase() !== 'english' && (
-                                <button type="button" onClick={() => removeLanguageTag(lang)} aria-label={`Remove ${lang}`}>
-                                  ×
-                                </button>
-                              )}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {formData.event_type !== 'booked_show' && (
-                  <div className="border-t pt-4">
-                    <div className="mb-4">
-                      <label className="flex items-center">
-                        <input
-                          type="checkbox"
-                          checked={formData.open_registration_now}
-                          onChange={(e) => setFormData({ ...formData, open_registration_now: e.target.checked })}
-                          className="mr-2 h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
-                        />
-                        <span className="text-sm font-medium text-gray-700">
-                          Open Registration Now
-                        </span>
-                      </label>
-                      <p className="text-xs text-gray-500 ml-6 mt-1">
-                        If unchecked, registration will open at a specific date/time
-                      </p>
-                    </div>
-
-                    {!formData.open_registration_now && (
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-2">
-                          Registration Opens At *
-                        </label>
-                        <input
-                          type="datetime-local"
-                          value={formData.registration_opens_at}
-                          onChange={(e) => setFormData({ ...formData, registration_opens_at: e.target.value })}
-                          className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                          required={!formData.open_registration_now}
-                        />
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* ── Audience Settings ──────────────────────── */}
-                {(
-                  <div className="border-t pt-4 space-y-3">
-                    <h4 className="text-base font-semibold text-gray-800">Audience Settings</h4>
-                    <div className="flex items-center justify-between gap-3">
-                      <label className="flex items-center gap-2 text-sm text-gray-700">
-                        <input
-                          type="checkbox"
-                          checked={formData.tickets_enabled}
-                          onChange={(e) => {
-                            const nextValue = e.target.checked
-                            setFormData({
-                              ...formData,
-                              tickets_enabled: nextValue,
-                              external_event: nextValue ? formData.external_event : false,
-                              external_ticket_url: nextValue ? formData.external_ticket_url : '',
-                              ticket_price: nextValue && !formData.ticket_price
-                                ? (formData.event_type === 'open_mic' ? '5' : '0')
-                                : formData.ticket_price,
-                              ticket_quantity: nextValue && !formData.ticket_quantity
-                                ? (formData.audience_capacity || '50')
-                                : formData.ticket_quantity,
-                            })
-                          }}
-                          className="h-4 w-4 text-blue-600 focus:ring-blue-500"
-                        />
-                        Add tickets
-                      </label>
-                      {formData.tickets_enabled && (
-                        <Button type="button" size="sm" variant="outline" onClick={() => setCreateStep('tickets')}>
-                          Configure tickets
-                        </Button>
-                      )}
-                    </div>
-                    {formData.tickets_enabled && !formData.external_event && (formData.ticket_price !== '' || formData.ticket_quantity) && (
-                      <p className="text-sm text-gray-600">
-                        {formData.ticket_name || 'General Admission'}
-                        {formData.ticket_price !== '' ? ` · $${formData.ticket_price}` : ''}
-                        {formData.ticket_quantity ? ` · ${formData.ticket_quantity} tickets` : ''}
-                      </p>
-                    )}
-                  </div>
-                )}
-                </>
-                )}
-
-                {createStep === 'tickets' && (
-                  <div className="space-y-4">
-                    <div className="flex items-center justify-between">
-                      <h4 className="text-lg font-semibold text-gray-900">Ticket Settings</h4>
-                      <Button type="button" variant="outline" size="sm" onClick={() => setCreateStep('details')}>
-                        Back
-                      </Button>
-                    </div>
-
-                    {/* 1. Audience capacity */}
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-2">
-                        Audience capacity
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        value={formData.audience_capacity}
-                        onChange={(e) => setFormData({ ...formData, audience_capacity: e.target.value })}
-                        className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                      />
-                    </div>
-
-                    {!formData.external_event && (
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-2">
-                          Ticket name
-                        </label>
-                        <input
-                          type="text"
-                          value={formData.ticket_name}
-                          onChange={(e) => setFormData({ ...formData, ticket_name: e.target.value })}
-                          placeholder="General Admission"
-                          className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                        />
-                      </div>
-                    )}
-
-                    {/* 2. Ticket price (hidden for external events) */}
-                    {!formData.external_event && (
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-2">
-                          Ticket price (CAD)
-                        </label>
-                        <p className="text-xs text-muted-foreground mb-2">Enter 0 for free tickets.</p>
-                        <input
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          value={formData.ticket_price}
-                          onChange={(e) => setFormData({ ...formData, ticket_price: e.target.value })}
-                          placeholder="20.00"
-                          disabled={formData.tickets_redeemable_credits_enabled}
-                          className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                        />
-                      </div>
-                    )}
-
-                    {/* 3. Ticket quantity (hidden for external events) */}
-                    {!formData.external_event && (
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-2">
-                          Ticket quantity
-                        </label>
-                        <input
-                          type="number"
-                          min="1"
-                          max={Number(formData.audience_capacity) || undefined}
-                          value={formData.ticket_quantity}
-                          onChange={(e) => setFormData({ ...formData, ticket_quantity: e.target.value })}
-                          placeholder="100"
-                          className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                        />
-                      </div>
-                    )}
-
-                    {/* 4. Redeemable credits */}
-                    <div className="space-y-2">
-                      <label className="flex items-center gap-2 text-sm text-gray-700">
-                        <input
-                          type="checkbox"
-                          checked={formData.tickets_redeemable_credits_enabled}
-                          onChange={(e) =>
-                            setFormData({
-                              ...formData,
-                              tickets_redeemable_credits_enabled: e.target.checked,
-                              tickets_redeemable_credits_amount: e.target.checked
-                                ? (formData.tickets_redeemable_credits_amount || '5')
-                                : '5',
-                              ticket_price: e.target.checked ? '0' : formData.ticket_price,
-                            })
-                          }
-                          className="h-4 w-4 text-blue-600 focus:ring-blue-500"
-                        />
-                        Redeemable credits
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        value={formData.tickets_redeemable_credits_amount}
-                        onChange={(e) => setFormData({ ...formData, tickets_redeemable_credits_amount: e.target.value })}
-                        disabled={!formData.tickets_redeemable_credits_enabled}
-                        className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent disabled:bg-gray-100"
-                      />
-                    </div>
-
-                    {/* 5. External event checkbox */}
-                    <label className="flex items-center gap-2 text-sm text-gray-700">
-                      <input
-                        type="checkbox"
-                        checked={formData.external_event}
-                        onChange={(e) => setFormData({ ...formData, external_event: e.target.checked })}
-                        className="h-4 w-4 text-blue-600 focus:ring-blue-500"
-                      />
-                      External event (tickets sold elsewhere)
-                    </label>
-                    {formData.eventbrite_url && !formData.external_event && (
-                      <p className="text-xs text-muted-foreground">
-                        Eventbrite link saved. Check this box if you want people to buy tickets on Eventbrite instead of in the app.
-                      </p>
-                    )}
-
-                    {/* 6. External ticket link (only when external_event is true) */}
-                    {formData.external_event && (
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-2">
-                          External ticket link
-                        </label>
-                        <input
-                          type="url"
-                          value={formData.external_ticket_url}
-                          onChange={(e) => setFormData({ ...formData, external_ticket_url: e.target.value })}
-                          placeholder="https://tickets.example.com"
-                          className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                        />
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {createStep === 'variety' && (
-                  <div className="space-y-4">
-                    <div className="flex items-center justify-between">
-                      <h4 className="text-lg font-semibold text-gray-900">Variety Performance Types</h4>
-                      <Button type="button" variant="outline" size="sm" onClick={() => setCreateStep('details')}>
-                        Back
-                      </Button>
-                    </div>
-                    <p className="text-sm text-muted-foreground">
-                      Add up to 5 art types and choose slot limits for each.
-                    </p>
-                    <label className="flex items-center gap-2 text-sm text-gray-700">
-                      <input
-                        type="checkbox"
-                        checked={formData.variety_use_max_attendees}
-                        onChange={(e) => setFormData({ ...formData, variety_use_max_attendees: e.target.checked })}
-                        className="h-4 w-4 text-blue-600 focus:ring-blue-500"
-                      />
-                      Use max attendees for all variety slots
-                    </label>
-                    <div className="space-y-2">
-                      {varietyArtTypes.map((item, index) => (
-                        <div key={`${item.id || 'new'}-${index}`} className="grid grid-cols-[1fr_140px_auto] gap-2">
-                          <input
-                            type="text"
-                            value={item.art_type_name}
-                            onChange={(e) => updateVarietyArtType(index, { art_type_name: e.target.value })}
-                            placeholder="Art type (e.g. Spoken Word)"
-                            className="w-full px-3 py-2 border rounded-md text-sm"
-                          />
-                          <input
-                            type="number"
-                            min="1"
-                            value={item.slot_capacity}
-                            onChange={(e) => updateVarietyArtType(index, { slot_capacity: e.target.value })}
-                            disabled={formData.variety_use_max_attendees}
-                            className="w-full px-3 py-2 border rounded-md text-sm"
-                          />
-                          <Button type="button" variant="outline" size="sm" onClick={() => removeVarietyArtType(index)}>
-                            Remove
-                          </Button>
-                        </div>
-                      ))}
-                    </div>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={addVarietyArtType}
-                      disabled={varietyArtTypes.length >= 5}
-                    >
-                      Add Art Type
-                    </Button>
-                  </div>
-                )}
-
-                {createStep === 'details' && (
-                  <div className="flex gap-3 pt-4">
-                    <button
-                      type="submit"
-                      disabled={submitting}
-                      className="flex-1 bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 disabled:bg-gray-400 font-medium"
-                    >
-                      {submitting ? 'Creating...' : 'Create Event'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowCreateForm(false)
-                        setCreateStep('details')
-                        resetFormData()
-                      }}
-                      className="flex-1 bg-gray-300 text-gray-700 px-4 py-2 rounded-lg hover:bg-gray-400 font-medium"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                )}
-              </form>
-            </div>
-          </div>
-        )}
-
-        {/* Edit Event Modal */}
-        {showEditForm && editingEvent && (
-          <div className="app-modal-scrim fixed inset-0 bg-black bg-opacity-50 flex items-start sm:items-center justify-center overflow-y-auto px-4 pt-4">
-            <div className="bg-white rounded-lg shadow-xl max-w-2xl w-full p-6 my-4 sm:my-8 mt-4 sm:mt-8">
-              <h3 className="text-xl font-bold mb-4 text-gray-900">Edit Event</h3>
-
-              {/* Series edit scope selector */}
-              {(editingEvent as any).series_id && (
-                <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 mb-4 space-y-2">
-                  <p className="text-sm font-medium text-amber-900">This is a recurring event. Apply changes to:</p>
-                  <div className="flex flex-col gap-1.5">
-                    {(['this', 'this_and_following', 'all'] as const).map((scope) => (
-                      <label key={scope} className="flex items-center gap-2 text-sm text-amber-800 cursor-pointer">
-                        <input
-                          type="radio"
-                          name="series-edit-scope"
-                          value={scope}
-                          checked={seriesEditScope === scope}
-                          onChange={() => setSeriesEditScope(scope)}
-                          className="h-4 w-4"
-                        />
-                        {scope === 'this' && 'This occurrence only'}
-                        {scope === 'this_and_following' && 'This and all following occurrences'}
-                        {scope === 'all' && 'All occurrences in the series'}
-                      </label>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <form onSubmit={handleUpdateEvent} className="space-y-4">
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-2">
-                    Event Title *
-                  </label>
-                  <input
-                    type="text"
-                    value={formData.title}
-                    onChange={(e) => setFormData({ ...formData, title: e.target.value })}
-                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                    required
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-2">
-                    Description *
-                  </label>
-                  <textarea
-                    value={formData.description}
-                    onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                    rows={3}
-                    required
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-2">
-                    Theme (Optional)
-                  </label>
-                  <input
-                    type="text"
-                    value={formData.theme}
-                    onChange={(e) => setFormData({ ...formData, theme: e.target.value })}
-                    placeholder="e.g., Networking, Workshop, Social, etc."
-                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-2">
-                    Rating
-                  </label>
-                  <select
-                    value={formData.rating}
-                    onChange={(e) => setFormData({ ...formData, rating: e.target.value })}
-                    className="w-full px-4 py-2 border border-input bg-background rounded-md focus:outline-none focus:ring-2 focus:ring-ring"
-                  >
-                    <option value="18+">18+</option>
-                    <option value="All Ages">All Ages</option>
-                    <option value="16+">16+</option>
-                    <option value="13+">13+</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-2">
-                    Event Type
-                  </label>
-                  <div className="flex items-center gap-4">
-                    {[
-                      { value: 'open_mic', label: 'Open Mic' },
-                      { value: 'booked_show', label: 'Booked Show' },
-                    ].map((option) => (
-                      <label key={option.value} className="flex items-center gap-2 text-sm text-gray-700">
-                        <input
-                          type="radio"
-                          name="edit_event_type"
-                          value={option.value}
-                          checked={formData.event_type === option.value}
-                          onChange={(e) => {
-                            const nextType = e.target.value
-                            setFormData({
-                              ...formData,
-                              event_type: nextType,
-                              open_mic_type: nextType === 'open_mic' ? (formData.open_mic_type || 'comedy_open_mic') : null as any,
-                              variety_use_max_attendees: nextType === 'open_mic' ? formData.variety_use_max_attendees : false,
-                              credits_required: nextType === 'booked_show' ? '0' : formData.credits_required || '5',
-                              cancellation_hours: nextType === 'booked_show' ? '24' : formData.cancellation_hours || '4',
-                            })
-                          }}
-                          className="h-4 w-4 text-blue-600 focus:ring-blue-500"
-                        />
-                        {option.label}
-                      </label>
-                    ))}
-                  </div>
-                </div>
-
-                {formData.event_type === 'open_mic' && (
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-2">
-                      Open Mic Type
-                    </label>
-                    <div className="flex items-center gap-4">
-                      {[
-                        { value: 'comedy_open_mic', label: 'Comedy Open Mic' },
-                        { value: 'variety_arts_open_mic', label: 'Variety Arts Open Mic' },
-                      ].map((option) => (
-                        <label key={option.value} className="flex items-center gap-2 text-sm text-gray-700">
-                          <input
-                            type="radio"
-                            name="edit_open_mic_type"
-                            value={option.value}
-                            checked={formData.open_mic_type === option.value}
-                            onChange={(e) =>
-                              setFormData({
-                                ...formData,
-                                open_mic_type: e.target.value as any,
-                                variety_use_max_attendees: e.target.value === 'variety_arts_open_mic'
-                                  ? formData.variety_use_max_attendees
-                                  : false,
-                              })
-                            }
-                            className="h-4 w-4 text-blue-600 focus:ring-blue-500"
-                          />
-                          {option.label}
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {formData.event_type === 'open_mic' && formData.open_mic_type === 'variety_arts_open_mic' && (
-                  <div className="border rounded-lg p-3 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <p className="text-sm font-medium text-gray-700">Variety performance types</p>
-                      <Button type="button" variant="outline" size="sm" onClick={() => setEditVarietyOpen((prev) => !prev)}>
-                        {editVarietyOpen ? 'Hide' : 'Configure variety slots'}
-                      </Button>
-                    </div>
-                    <label className="flex items-center gap-2 text-sm text-gray-700">
-                      <input
-                        type="checkbox"
-                        checked={formData.variety_use_max_attendees}
-                        onChange={(e) => setFormData({ ...formData, variety_use_max_attendees: e.target.checked })}
-                        className="h-4 w-4 text-blue-600 focus:ring-blue-500"
-                      />
-                      Use max attendees for all variety slots
-                    </label>
-                    {editVarietyOpen && (
-                      <div className="space-y-2">
-                        {varietyArtTypes.map((item, index) => (
-                          <div key={`${item.id || 'edit'}-${index}`} className="grid grid-cols-[1fr_140px_auto] gap-2">
-                            <input
-                              type="text"
-                              value={item.art_type_name}
-                              onChange={(e) => updateVarietyArtType(index, { art_type_name: e.target.value })}
-                              placeholder="Art type"
-                              className="w-full px-3 py-2 border rounded-md text-sm"
-                            />
-                            <input
-                              type="number"
-                              min="1"
-                              value={item.slot_capacity}
-                              onChange={(e) => updateVarietyArtType(index, { slot_capacity: e.target.value })}
-                              disabled={formData.variety_use_max_attendees}
-                              className="w-full px-3 py-2 border rounded-md text-sm"
-                            />
-                            <Button type="button" variant="outline" size="sm" onClick={() => removeVarietyArtType(index)}>
-                              Remove
-                            </Button>
-                          </div>
-                        ))}
-                        <Button
-                          type="button"
-                          variant="outline"
-                          onClick={addVarietyArtType}
-                          disabled={varietyArtTypes.length >= 5}
-                        >
-                          Add Art Type
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-2">
-                    Date & Time *
-                  </label>
-                  <input
-                    type="datetime-local"
-                    value={formData.date}
-                    onChange={(e) => {
-                      const nextDate = e.target.value
-                      const durationMinutes = hoursToMinutes(formData.duration_hours)
-                      const nextEndTime = computeEndTime(nextDate, durationMinutes)
-                      setFormData({ ...formData, date: nextDate, end_time: nextEndTime })
-                    }}
-                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                    required
-                  />
-                </div>
-
-                <div className="grid grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-2">
-                      Duration (hours)
-                    </label>
-                    <select
-                      value={formData.duration_hours}
-                      onChange={(e) => {
-                        const nextDuration = e.target.value
-                        const durationMinutes = hoursToMinutes(nextDuration)
-                        const nextEndTime = computeEndTime(formData.date, durationMinutes)
-                        setFormData({ ...formData, duration_hours: nextDuration, end_time: nextEndTime })
-                      }}
-                      className="w-full px-4 py-2 border border-input bg-background rounded-md focus:outline-none focus:ring-2 focus:ring-ring"
-                    >
-                      {[0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5, 5.5, 6].map((hours) => (
-                        <option key={hours} value={hours.toString()}>{hours} hr</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-2">
-                      End Time
-                    </label>
-                    <input
-                      type="datetime-local"
-                      value={formData.end_time}
-                      onChange={(e) => {
-                        const nextEnd = e.target.value
-                        const nextDuration = computeDurationMinutes(formData.date, nextEnd)
-                        setFormData({
-                          ...formData,
-                          end_time: nextEnd,
-                          duration_hours: nextDuration ? minutesToHoursString(nextDuration) : formData.duration_hours,
-                        })
-                      }}
-                      className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <Label htmlFor="create-venue">Venue *</Label>
-                  <select
-                    id="create-venue"
-                    value={formData.venue_id}
-                    onChange={(e) => setFormData({ ...formData, venue_id: e.target.value })}
-                    className="w-full px-4 py-2 border border-input bg-background rounded-md focus:outline-none focus:ring-2 focus:ring-ring"
-                    required
-                  >
-                    <option value="">Select a venue</option>
-                    {venues.map((venue) => (
-                      <option key={venue.id} value={venue.id}>
-                        {venue.name} - {venue.address}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {/* ── Performer Settings ─────────────────────── */}
-                <div className="border-t pt-4">
-                  <h4 className="text-base font-semibold text-gray-800 mb-4">Performer Settings</h4>
-                </div>
-
-                <div className="grid grid-cols-3 gap-4">
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-2">
-                      Credits Req'd *
-                    </label>
-                    <input
-                      type="number"
-                      value={formData.credits_required}
-                      onChange={(e) => setFormData({ ...formData, credits_required: e.target.value })}
-                      min="0"
-                      className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                      required
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-2">
-                      Max Attendees
-                    </label>
-                    <input
-                      type="number"
-                      value={formData.max_attendees}
-                      onChange={(e) => setFormData({ ...formData, max_attendees: e.target.value })}
-                      min="1"
-                      placeholder="Unlimited"
-                      className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-2">
-                      {formData.event_type === 'booked_show' ? 'Ticket Cancellation Hours *' : 'Cancel Hours *'}
-                    </label>
-                    <input
-                      type="number"
-                      value={formData.cancellation_hours}
-                      onChange={(e) => setFormData({ ...formData, cancellation_hours: e.target.value })}
-                      min="0"
-                      disabled={formData.event_type !== 'booked_show' && formData.tickets_enabled}
-                      className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                      required
-                    />
-                    <p className="text-xs text-gray-500 mt-1">
-                      {formData.event_type === 'booked_show'
-                        ? 'Hours before showtime that ticket buyers can cancel for a full credit refund (ticket cancellation policy)'
-                        : formData.tickets_enabled
-                          ? 'Not applicable for ticketed events'
-                          : 'Hours before event to allow spot cancellation with refund'}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="pt-2">
-                  <EarlyRegistrationFreeFields
-                    visible={formData.event_type === 'open_mic'}
-                    enabled={formData.early_registration_free_enabled}
-                    days={formData.early_registration_free_days}
-                    onChange={({ enabled, days }) =>
-                      setFormData({
-                        ...formData,
-                        early_registration_free_enabled: enabled,
-                        early_registration_free_days: days,
-                      })
-                    }
-                  />
-                </div>
-
-                {/* Venue food coupon — performer setting (open_mic only) */}
-                {formData.event_type === 'open_mic' && (
-                  <div className="border-t pt-4 space-y-3">
-                    <label className="flex items-center gap-2 text-sm text-gray-700">
-                      <input
-                        type="checkbox"
-                        checked={formData.food_coupon_enabled}
-                        onChange={(e) => setFormData({ ...formData, food_coupon_enabled: e.target.checked })}
-                        className="h-4 w-4 text-blue-600 focus:ring-blue-500"
-                      />
-                      Enable venue food coupon
-                    </label>
-                    {formData.food_coupon_enabled && (
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                        <div>
-                          <label className="block text-sm font-medium text-gray-700 mb-2">Spot fee credits</label>
-                          <input
-                            type="number"
-                            min="0"
-                            value={formData.spot_fee_credits}
-                            onChange={(e) => setFormData({ ...formData, spot_fee_credits: e.target.value })}
-                            className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-sm font-medium text-gray-700 mb-2">Coupon value (cents)</label>
-                          <input
-                            type="number"
-                            min="0"
-                            value={formData.food_coupon_value_cents}
-                            onChange={(e) => setFormData({ ...formData, food_coupon_value_cents: e.target.value })}
-                            className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-sm font-medium text-gray-700 mb-2">Coupon expiry (hours)</label>
-                          <input
-                            type="number"
-                            min="1"
-                            value={formData.food_coupon_expires_hours}
-                            onChange={(e) => setFormData({ ...formData, food_coupon_expires_hours: e.target.value })}
-                            className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                          />
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Multilingual + Open Registration — under Performer Settings */}
-                <div className="border-t pt-4 space-y-3">
-                  <div className="space-y-2 rounded-lg border">
-                    <div className="px-3 pt-3 space-y-2">
-                      <label className="flex items-center gap-2 text-sm text-gray-700">
-                        <input
-                          type="checkbox"
-                          checked={formData.is_multilingual}
-                          onChange={(e) =>
-                            setFormData({
-                              ...formData,
-                              is_multilingual: e.target.checked,
-                              languages: e.target.checked ? formData.languages : ['English'],
-                            })
-                          }
-                          className="h-4 w-4 text-blue-600 focus:ring-blue-500"
-                        />
-                        Multilingual event
-                      </label>
-                      <p className="text-xs text-muted-foreground">
-                        Default language is English. Add more languages when multilingual is enabled.
-                      </p>
-                    </div>
-                    {formData.is_multilingual && (
-                      <div className="space-y-2 px-3 pb-3">
-                        {languageSuggestions.length > 0 && (
-                          <div className="flex flex-wrap gap-2">
-                            {languageSuggestions
-                              .filter((s) => !formData.languages.some((l) => l.toLowerCase() === s.toLowerCase()))
-                              .map((suggestion) => (
-                                <button
-                                  key={suggestion}
-                                  type="button"
-                                  onClick={() => setFormData((prev) => ({ ...prev, languages: [...prev.languages, suggestion] }))}
-                                  className="inline-flex items-center gap-1 rounded-full bg-blue-50 border border-blue-200 px-3 py-1 text-xs text-blue-700 hover:bg-blue-100 transition-colors"
-                                >
-                                  + {suggestion}
-                                </button>
-                              ))}
-                          </div>
-                        )}
-                        <div className="flex gap-2">
-                          <input
-                            type="text"
-                            value={languageInput}
-                            onChange={(e) => setLanguageInput(e.target.value)}
-                            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addLanguageTag() }}}
-                            placeholder="Add language"
-                            className="flex-1 px-3 py-2 border rounded-md text-sm"
-                          />
-                          <Button type="button" variant="outline" size="sm" onClick={addLanguageTag}>
-                            Add
-                          </Button>
-                        </div>
-                        <div className="flex flex-wrap gap-2">
-                          {formData.languages.map((lang) => (
-                            <span key={lang} className="inline-flex items-center gap-2 rounded-full border px-2 py-1 text-xs">
-                              {lang}
-                              {lang.toLowerCase() !== 'english' && (
-                                <button type="button" onClick={() => removeLanguageTag(lang)} aria-label={`Remove ${lang}`}>
-                                  ×
-                                </button>
-                              )}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {formData.event_type !== 'booked_show' && (
-                  <div className="border-t pt-4">
-                    <div className="mb-4">
-                      <label className="flex items-center">
-                        <input
-                          type="checkbox"
-                          checked={formData.open_registration_now}
-                          onChange={(e) => setFormData({ ...formData, open_registration_now: e.target.checked })}
-                          className="mr-2 h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
-                        />
-                        <span className="text-sm font-medium text-gray-700">
-                          Open Registration Now
-                        </span>
-                      </label>
-                      <p className="text-xs text-gray-500 ml-6 mt-1">
-                        If unchecked, registration will open at a specific date/time
-                      </p>
-                    </div>
-
-                    {!formData.open_registration_now && (
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-2">
-                          Registration Opens At *
-                        </label>
-                        <input
-                          type="datetime-local"
-                          value={formData.registration_opens_at}
-                          onChange={(e) => setFormData({ ...formData, registration_opens_at: e.target.value })}
-                          className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                          required={!formData.open_registration_now}
-                        />
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* ── Audience Settings ──────────────────────── */}
-                {(
-                  <div className="border-t pt-4 space-y-3">
-                    <h4 className="text-base font-semibold text-gray-800">Audience Settings</h4>
-                    <div className="flex items-center justify-between gap-3">
-                      <label className="flex items-center gap-2 text-sm text-gray-700">
-                        <input
-                          type="checkbox"
-                          checked={formData.tickets_enabled}
-                          onChange={(e) => {
-                            const nextValue = e.target.checked
-                            setFormData({
-                              ...formData,
-                              tickets_enabled: nextValue,
-                              external_event: nextValue ? formData.external_event : false,
-                              external_ticket_url: nextValue ? formData.external_ticket_url : '',
-                              ticket_price: nextValue && !formData.ticket_price
-                                ? (formData.event_type === 'open_mic' ? '5' : '0')
-                                : formData.ticket_price,
-                              ticket_quantity: nextValue && !formData.ticket_quantity
-                                ? (formData.audience_capacity || '50')
-                                : formData.ticket_quantity,
-                            })
-                            if (nextValue) setEditTicketsOpen(true)
-                            if (!nextValue) setEditTicketsOpen(false)
-                          }}
-                          className="h-4 w-4 text-blue-600 focus:ring-blue-500"
-                        />
-                        Add tickets
-                      </label>
-
-                      {formData.tickets_enabled && !editTicketsOpen && (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          onClick={() => setEditTicketsOpen(true)}
-                        >
-                          Configure tickets
-                        </Button>
-                      )}
-                    </div>
-
-                    {formData.tickets_enabled && editTicketsOpen && (
-                      <div className="space-y-4 pt-2">
-                        <div className="flex items-center justify-between">
-                          <h4 className="text-lg font-semibold text-gray-900">Ticket Settings</h4>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => setEditTicketsOpen(false)}
-                          >
-                            Back
-                          </Button>
-                        </div>
-
-                        {/* 1. Audience capacity */}
-                        <div>
-                          <label className="block text-sm font-medium text-gray-700 mb-2">
-                            Audience capacity
-                          </label>
-                          <input
-                            type="number"
-                            min="0"
-                            value={formData.audience_capacity}
-                            onChange={(e) => setFormData({ ...formData, audience_capacity: e.target.value })}
-                            className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                          />
-                        </div>
-
-                        {/* 2. Ticket price (hidden for external events) */}
-                        {!formData.external_event && (
-                          <div>
-                            <label className="block text-sm font-medium text-gray-700 mb-2">
-                              Ticket price (CAD)
-                            </label>
-                            <p className="text-xs text-muted-foreground mb-2">Enter 0 for free tickets.</p>
-                            <input
-                              type="number"
-                              min="0"
-                              step="0.01"
-                              value={formData.ticket_price}
-                              onChange={(e) => setFormData({ ...formData, ticket_price: e.target.value })}
-                              placeholder="20.00"
-                              disabled={formData.tickets_redeemable_credits_enabled}
-                              className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                            />
-                          </div>
-                        )}
-
-                        {/* 3. Ticket quantity (hidden for external events) */}
-                        {!formData.external_event && (
-                          <div>
-                            <label className="block text-sm font-medium text-gray-700 mb-2">
-                              Ticket quantity
-                            </label>
-                            <input
-                              type="number"
-                              min="1"
-                              max={Number(formData.audience_capacity) || undefined}
-                              value={formData.ticket_quantity}
-                              onChange={(e) => setFormData({ ...formData, ticket_quantity: e.target.value })}
-                              placeholder="100"
-                              className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                            />
-                          </div>
-                        )}
-
-                        {/* 4. Redeemable credits */}
-                        <div className="space-y-2">
-                          <label className="flex items-center gap-2 text-sm text-gray-700">
-                            <input
-                              type="checkbox"
-                              checked={formData.tickets_redeemable_credits_enabled}
-                              onChange={(e) =>
-                                setFormData({
-                                  ...formData,
-                                  tickets_redeemable_credits_enabled: e.target.checked,
-                                  tickets_redeemable_credits_amount: e.target.checked
-                                    ? (formData.tickets_redeemable_credits_amount || '5')
-                                    : '5',
-                                  ticket_price: e.target.checked ? '0' : formData.ticket_price,
-                                })
-                              }
-                              className="h-4 w-4 text-blue-600 focus:ring-blue-500"
-                            />
-                            Redeemable credits
-                          </label>
-                          <input
-                            type="number"
-                            min="0"
-                            value={formData.tickets_redeemable_credits_amount}
-                            onChange={(e) =>
-                              setFormData({ ...formData, tickets_redeemable_credits_amount: e.target.value })
-                            }
-                            disabled={!formData.tickets_redeemable_credits_enabled}
-                            className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent disabled:bg-gray-100"
-                          />
-                        </div>
-
-                        {/* 5. External event checkbox */}
-                        <label className="flex items-center gap-2 text-sm text-gray-700">
-                          <input
-                            type="checkbox"
-                            checked={formData.external_event}
-                            onChange={(e) => setFormData({ ...formData, external_event: e.target.checked })}
-                            className="h-4 w-4 text-blue-600 focus:ring-blue-500"
-                          />
-                          External event (tickets sold elsewhere)
-                        </label>
-
-                        {/* 6. External ticket link (only when external_event is true) */}
-                        {formData.external_event && (
-                          <div>
-                            <label className="block text-sm font-medium text-gray-700 mb-2">
-                              External ticket link
-                            </label>
-                            <input
-                              type="url"
-                              value={formData.external_ticket_url}
-                              onChange={(e) => setFormData({ ...formData, external_ticket_url: e.target.value })}
-                              placeholder="https://tickets.example.com"
-                              className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                            />
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                <div className="flex gap-3 pt-4">
-                  <button
-                    type="submit"
-                    disabled={submitting}
-                    className="flex-1 bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 disabled:bg-gray-400 font-medium"
-                  >
-                    {submitting ? 'Updating...' : 'Update Event'}
-                  </button>
+                  : undefined
+              }
+              importSlot={
+                <div className="rounded-lg border border-orange-200 bg-orange-50">
                   <button
                     type="button"
-                    onClick={() => {
-                      setShowEditForm(false)
-                      setEditingEvent(null)
-                      resetFormData()
-                    }}
-                    className="flex-1 bg-gray-300 text-gray-700 px-4 py-2 rounded-lg hover:bg-gray-400 font-medium"
+                    onClick={() => setEventbriteOpen((prev) => !prev)}
+                    aria-expanded={eventbriteOpen}
+                    className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left"
                   >
-                    Cancel
+                    <span>
+                      <span className="text-sm font-semibold text-gray-900">Already on Eventbrite?</span>
+                      <span className="block text-xs text-gray-600 mt-0.5">
+                        Import the listing to fill in the name, time, venue, poster and tickets.
+                      </span>
+                    </span>
+                    <ChevronDown
+                      className={cn('h-4 w-4 shrink-0 text-gray-500 transition-transform', eventbriteOpen && 'rotate-180')}
+                    />
                   </button>
+                  {eventbriteOpen && (
+                    <div className="space-y-3 border-t border-orange-200 px-4 py-3">
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="url"
+                          value={eventbriteUrlInput}
+                          onChange={(e) => setEventbriteUrlInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault()
+                              void handleImportEventbrite()
+                            }
+                          }}
+                          placeholder="https://www.eventbrite.com/e/your-event-123456789"
+                          aria-label="Eventbrite event link"
+                          className="flex-1 px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent text-sm text-gray-900 bg-white"
+                        />
+                        <Button
+                          type="button"
+                          onClick={() => void handleImportEventbrite()}
+                          disabled={eventbriteImporting}
+                        >
+                          {eventbriteImporting ? 'Importing...' : 'Import'}
+                        </Button>
+                      </div>
+                      {eventbriteExisting && (
+                        <div className="text-sm text-amber-900 bg-white/70 rounded-md p-3">
+                          This Eventbrite listing is already in the app as <span className="font-semibold">{eventbriteExisting.title}</span>.
+                          <Link href={`/events/${eventbriteExisting.id}`} className="ml-2 font-semibold underline">
+                            Open event
+                          </Link>
+                        </div>
+                      )}
+                      {formData.eventbrite_id && eventbriteImportNote && (
+                        <div className="flex gap-3 items-start text-sm text-gray-800 bg-white/70 rounded-md p-3">
+                          {formData.poster_url ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={formData.poster_url}
+                              alt=""
+                              className="h-16 w-12 rounded object-cover flex-shrink-0 border"
+                            />
+                          ) : null}
+                          <p>{eventbriteImportNote}</p>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
-              </form>
-            </div>
-          </div>
+              }
+            />
+          </EventFormDialog>
+        )}
+
+        {showEditForm && editingEvent && (
+          <EventFormDialog
+            title="Edit event"
+            submitLabel="Save changes"
+            submittingLabel="Saving..."
+            submitting={submitting}
+            onSubmit={handleUpdateEvent}
+            onClose={closeEditForm}
+          >
+            {/* Series edit scope selector */}
+            {(editingEvent as any).series_id && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 mb-5 space-y-2">
+                <p className="text-sm font-medium text-amber-900">This is a recurring event. Apply changes to:</p>
+                <div className="flex flex-col gap-1.5">
+                  {(['this', 'this_and_following', 'all'] as const).map((scope) => (
+                    <label key={scope} className="flex items-center gap-2 text-sm text-amber-800 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="series-edit-scope"
+                        value={scope}
+                        checked={seriesEditScope === scope}
+                        onChange={() => setSeriesEditScope(scope)}
+                        className="h-4 w-4"
+                      />
+                      {scope === 'this' && 'This occurrence only'}
+                      {scope === 'this_and_following' && 'This and all following occurrences'}
+                      {scope === 'all' && 'All occurrences in the series'}
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <EventFormFields
+              mode="edit"
+              values={formData}
+              onChange={patchFormData}
+              venues={venues}
+              onVenueRequested={handleVenueRequested}
+              varietyArtTypes={varietyArtTypes}
+              onVarietyArtTypesChange={setVarietyArtTypes}
+              languageSuggestions={languageSuggestions}
+              ticketTiers={ticketTiers}
+              onTicketTiersChange={setTicketTiers}
+              ticketUpgradeAvailable={ticketUpgradeAvailable}
+              showSetupHints={userRole === 'admin'}
+              isSeriesEvent={!!(editingEvent as any).series_id}
+            />
+          </EventFormDialog>
         )}
       </div>
 

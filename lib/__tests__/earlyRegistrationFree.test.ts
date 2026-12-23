@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+  earlyRegistrationFreeFormValues,
+  earlyRegistrationFreePayload,
   getEarlyRegistrationFreeCutoff,
   getPerformerCreditsRequiredNow,
   isEarlyRegistrationFree,
@@ -32,5 +34,20 @@ describe('early registration free spots', () => {
   it('does nothing when the option is off', () => {
     const event = { ...paidOpenMic, early_registration_free_enabled: false }
     expect(getPerformerCreditsRequiredNow(event, new Date('2026-12-01T00:00:00.000Z'))).toBe(5)
+  })
+
+  it('loads saved early-registration values back into the edit form', () => {
+    expect(earlyRegistrationFreeFormValues(paidOpenMic)).toEqual({
+      early_registration_free_enabled: true,
+      early_registration_free_days: '4',
+    })
+    expect(earlyRegistrationFreePayload({
+      eventType: 'open_mic',
+      enabled: true,
+      days: '7',
+    })).toEqual({
+      early_registration_free_enabled: true,
+      early_registration_free_days: 7,
+    })
   })
 })

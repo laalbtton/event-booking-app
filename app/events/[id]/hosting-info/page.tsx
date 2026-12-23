@@ -123,7 +123,8 @@ export default function HostingInfoPage() {
         return
       }
 
-      const isEventCreator = role === 'event_creator' && eventData.created_by === user.id
+      // Anyone can create events now, so ownership (not the platform role) decides access.
+      const isEventCreator = eventData.created_by === user.id
       const isAdmin = role === 'admin'
       const isHost = eventData.host_user_id === user.id
       const canAccessViaCommunity = await userCanManageEventChatSettings(supabase, id, user.id, {

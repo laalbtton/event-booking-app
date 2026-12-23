@@ -65,7 +65,7 @@ export async function POST(request: NextRequest) {
 
     const canUpdate =
       profile.role === 'admin' ||
-      (profile.role === 'event_creator' && event.created_by === authData.user.id) ||
+      event.created_by === authData.user.id ||
       event.host_user_id === authData.user.id
     if (!canUpdate) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })

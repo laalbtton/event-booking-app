@@ -20,28 +20,8 @@ export async function POST(request: NextRequest) {
     const { data: authData, error: authError } = await supabase.auth.getUser(token)
     if (authError || !authData.user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-    // Must be event_creator or admin at platform level, OR event_creator in any community
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('role')
-      .eq('id', authData.user.id)
-      .single()
-
-    const profileRole = (profile as { role?: string } | null)?.role
-    const isAllowedPlatformRole = profileRole === 'event_creator' || profileRole === 'admin'
-
-    if (!isAllowedPlatformRole) {
-      const { count } = await supabase
-        .from('community_members')
-        .select('id', { count: 'exact', head: true })
-        .eq('user_id', authData.user.id)
-        .in('role', ['event_creator', 'co_admin', 'admin'])
-
-      if (!count || count === 0) {
-        return NextResponse.json({ error: 'Must be an event creator to request a venue' }, { status: 403 })
-      }
-    }
-
+    // Any signed-in user can create events, so any signed-in user can request a venue.
+    // Requests are saved as `pending` and still need an admin to approve them.
     const body = await request.json().catch(() => ({}))
     const { name, address, communityId } = body
 

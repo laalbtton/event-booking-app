@@ -46,6 +46,19 @@ import {
 import { PosterShareActions } from '@/components/PosterShareActions'
 import { FreeRsvpButtons } from '@/components/FreeRsvpButtons'
 import { isFreeBookedShowRsvp, isFreeTicketTier, type FreeRsvpIntent } from '@/lib/freeEventRsvp'
+import {
+  defaultTicketTier,
+  formatTicketPrice,
+  getTicketTierStatus,
+  normalizeTicketTiers,
+  singleTicketView,
+  ticketPriceRangeLabel,
+  ticketTierOrderLimit,
+  ticketTierRemaining,
+  ticketTierStatusLabel,
+  visibleTicketTiers,
+  type TicketTier,
+} from '@/lib/ticketTiers'
 import { spotsForBooking, sumAudienceSpots } from '@/lib/bookingPartySize'
 
 
@@ -169,7 +182,17 @@ export default function EventDetailsPage() {
   const posterSectionRef = useRef<HTMLDivElement>(null)
   const [showChat, setShowChat] = useState(false)
   const [chatNotifEnabled, setChatNotifEnabled] = useState(false)
-  const [ticketInfo, setTicketInfo] = useState<{ name: string; price_cents: number; quantity: number; sold: number } | null>(null)
+  // An event can sell several ticket types. `ticketInfo` is the one the buyer has
+  // selected (or the only one), so the single-ticket code below keeps working.
+  const [ticketTiers, setTicketTiers] = useState<TicketTier[]>([])
+  const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null)
+  const buyableTicketTiers = visibleTicketTiers(ticketTiers)
+  const ticketInfo: TicketTier | null =
+    buyableTicketTiers.find((tier) => tier.id === selectedTicketId) || defaultTicketTier(ticketTiers)
+  const ticketInfoStatus = ticketInfo ? getTicketTierStatus(ticketInfo) : null
+  /** How many of the selected ticket type one order can hold right now (0 = cannot buy). */
+  const ticketOrderLimit = ticketInfo && ticketInfoStatus === 'on_sale' ? ticketTierOrderLimit(ticketInfo) : 0
+  const hasTicketChoice = buyableTicketTiers.length > 1
   const [ticketQty, setTicketQty] = useState(1)
   const [ticketLoading, setTicketLoading] = useState(false)
   const [ticketSuccess, setTicketSuccess] = useState(false)
@@ -561,16 +584,18 @@ export default function EventDetailsPage() {
         eventData.tickets_enabled
           ? supabase
               .from('event_tickets')
-              .select('name, price_cents, quantity, sold')
+              .select('*')
               .eq('event_id', resolvedEventId)
-              .maybeSingle()
           : Promise.resolve({ data: null, error: null }),
       ])
 
       if (!venueResult.error && venueResult.data) setVenue(venueResult.data as VenueDetails)
       if (!hostResult.error && hostResult.data) setHostProfile(hostResult.data)
-      if (!ticketResult.error && ticketResult.data) setTicketInfo(ticketResult.data as any)
-      else setTicketInfo(null)
+      if (!ticketResult.error && ticketResult.data) {
+        setTicketTiers(normalizeTicketTiers(ticketResult.data as Record<string, unknown>[]))
+      } else {
+        setTicketTiers([])
+      }
 
       if (confirmedResult.error) throw confirmedResult.error
       const confirmedData = confirmedResult.data || []
@@ -692,6 +717,7 @@ export default function EventDetailsPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           eventId: event.id,
+          ticketId: ticketInfo?.id || null,
           quantity: ticketQty,
           userId: currentUser?.id || null,
           email: profile?.email || currentUser?.email || null,
@@ -1040,8 +1066,16 @@ export default function EventDetailsPage() {
     : new Date(new Date(event.date).getTime() + 2 * 60 * 60 * 1000)
   const isInProgress = startTime <= now && now < endTime
   const isPast = endTime <= now
-  const isFreeTicketedShow = isFreeTicketTier(ticketInfo) && event.tickets_enabled && !event.external_event
+  // One free ticket type keeps the simple "Going" button. With several ticket
+  // types the buyer picks one, so the ticket picker is shown instead.
+  const isFreeTicketedShow =
+    !hasTicketChoice && isFreeTicketTier(ticketInfo) && event.tickets_enabled && !event.external_event
   const isFreeRsvpShow = isFreeBookedShowRsvp(event, ticketInfo)
+  /** Tickets buyers can still get across every ticket type on sale. */
+  const ticketSummaryForEvent = singleTicketView(ticketTiers)
+  const ticketsRemainingForEvent = ticketSummaryForEvent
+    ? Math.max(0, ticketSummaryForEvent.quantity - ticketSummaryForEvent.sold)
+    : 0
   const audienceRsvp = userBooking?.booking_scope === 'audience' ? userBooking : null
   const isGoingRsvp =
     audienceRsvp?.status === 'confirmed' || myTicketPurchases.length > 0 || ticketSuccess
@@ -1353,9 +1387,13 @@ export default function EventDetailsPage() {
                       <span className="mr-2">🎟️</span>
                       <span>
                         <strong className="font-semibold">{isFreeTicketedShow ? 'Free tickets:' : 'Tickets:'}</strong>{' '}
-                        {isFreeTicketedShow ? 'Free' : `$${(ticketInfo.price_cents / 100).toFixed(2)} CAD`}
+                        {hasTicketChoice
+                          ? `${ticketPriceRangeLabel(ticketTiers)} · ${buyableTicketTiers.length} ticket types`
+                          : isFreeTicketedShow
+                            ? 'Free'
+                            : `$${(ticketInfo.price_cents / 100).toFixed(2)} CAD`}
                         {' · '}
-                        {Math.max(0, ticketInfo.quantity - ticketInfo.sold)} remaining
+                        {ticketsRemainingForEvent} remaining
                       </span>
                     </div>
                   ) : event.tickets_enabled ? (
@@ -1527,8 +1565,55 @@ export default function EventDetailsPage() {
                       {ticketSuccess && !isPast && event.status !== 'cancelled' && (
                         <AddToCalendarButtons event={event} layout="row" />
                       )}
+                      {/* Ticket type picker — only when the event sells more than one type */}
+                      {!isPerformerSignedUpForEvent && hasTicketChoice && !isPast && (
+                        <div className="w-full sm:w-72 space-y-1.5" role="radiogroup" aria-label="Ticket type">
+                          {buyableTicketTiers.map((tier) => {
+                            const tierStatus = getTicketTierStatus(tier)
+                            const isSelected = tier.id === ticketInfo.id
+                            const isUnavailable = tierStatus !== 'on_sale'
+                            return (
+                              <button
+                                key={tier.id}
+                                type="button"
+                                role="radio"
+                                aria-checked={isSelected}
+                                disabled={isUnavailable || ticketLoading}
+                                onClick={() => {
+                                  setSelectedTicketId(tier.id)
+                                  setTicketQty(1)
+                                }}
+                                className={cn(
+                                  'w-full rounded-lg border px-3 py-2 text-left text-sm transition-colors',
+                                  isSelected
+                                    ? 'border-green-600 bg-green-50 dark:bg-green-950/30'
+                                    : 'border-border bg-background hover:border-green-400',
+                                  isUnavailable && 'cursor-not-allowed opacity-60',
+                                )}
+                              >
+                                <div className="flex items-center justify-between gap-3">
+                                  <span className="font-semibold text-foreground">{tier.name}</span>
+                                  <span className="whitespace-nowrap font-semibold text-foreground">
+                                    {formatTicketPrice(tier.price_cents)}
+                                  </span>
+                                </div>
+                                {tier.description && (
+                                  <p className="mt-0.5 text-xs text-muted-foreground">{tier.description}</p>
+                                )}
+                                <p className="mt-0.5 text-xs text-muted-foreground">
+                                  {tierStatus === 'on_sale'
+                                    ? `${ticketTierRemaining(tier)} left`
+                                    : tierStatus === 'scheduled' && tier.sales_start_at
+                                      ? `On sale ${formatDateTime(tier.sales_start_at)}`
+                                      : ticketTierStatusLabel(tierStatus)}
+                                </p>
+                              </button>
+                            )
+                          })}
+                        </div>
+                      )}
                       {!isPerformerSignedUpForEvent && (
-                        Math.max(0, ticketInfo.quantity - ticketInfo.sold) > 0 ? (
+                        ticketOrderLimit > 0 ? (
                         <div className="flex flex-col items-end gap-2">
                           <div className="flex items-center gap-2">
                             <label className="text-sm font-medium text-muted-foreground">Qty:</label>
@@ -1538,7 +1623,7 @@ export default function EventDetailsPage() {
                               onChange={(e) => setTicketQty(Number(e.target.value))}
                               disabled={ticketLoading}
                             >
-                              {Array.from({ length: Math.min(10, Math.max(0, ticketInfo.quantity - ticketInfo.sold)) }, (_, i) => i + 1).map((n) => (
+                              {Array.from({ length: ticketOrderLimit }, (_, i) => i + 1).map((n) => (
                                 <option key={n} value={n}>{n}</option>
                               ))}
                             </select>
@@ -1549,12 +1634,14 @@ export default function EventDetailsPage() {
                             >
                               {ticketLoading
                                 ? 'Opening...'
-                                : ticketCreditsToApply > 0 && ticketRemainingCents <= 0
-                                  ? `Confirm with ${ticketCreditsToApply} credit${ticketCreditsToApply === 1 ? '' : 's'}`
-                                  : `Buy Tickets · $${(ticketRemainingCents / 100).toFixed(2)}`}
+                                : ticketTotalCents <= 0
+                                  ? `Get free ticket${ticketQty === 1 ? '' : 's'}`
+                                  : ticketCreditsToApply > 0 && ticketRemainingCents <= 0
+                                    ? `Confirm with ${ticketCreditsToApply} credit${ticketCreditsToApply === 1 ? '' : 's'}`
+                                    : `Buy Tickets · $${(ticketRemainingCents / 100).toFixed(2)}`}
                             </Button>
                           </div>
-                          {availableTicketCredits > 0 && (
+                          {availableTicketCredits > 0 && ticketTotalCents > 0 && (
                             <div className="flex flex-col items-end gap-1 text-xs text-muted-foreground bg-muted/40 rounded-md px-3 py-2 border border-border">
                               <label className="flex items-center gap-2 cursor-pointer text-foreground font-medium">
                                 <input
@@ -1582,6 +1669,10 @@ export default function EventDetailsPage() {
                             </div>
                           )}
                         </div>
+                        ) : ticketInfoStatus === 'scheduled' && ticketInfo.sales_start_at ? (
+                          <Badge variant="outline">On sale {formatDateTime(ticketInfo.sales_start_at)}</Badge>
+                        ) : ticketInfoStatus === 'paused' || ticketInfoStatus === 'ended' ? (
+                          <Badge variant="outline">Tickets not on sale</Badge>
                         ) : (
                           <Badge variant="destructive">Sold Out</Badge>
                         )
@@ -1601,7 +1692,7 @@ export default function EventDetailsPage() {
                       disabled={ticketLoading}
                       onGoing={() => {
                         if (isFreeTicketedShow) {
-                          if (ticketInfo && Math.max(0, ticketInfo.quantity - ticketInfo.sold) <= 0) {
+                          if (ticketInfo && ticketOrderLimit <= 0) {
                             toast.error('Free tickets are gone')
                             return
                           }

@@ -6,6 +6,7 @@ import { sendEmail, getCreditPurchaseEmail, getTicketPurchaseEmail } from '@/lib
 import { formatDateTimeEastern } from '@/lib/dateUtils'
 import { buildEventUrl, getSiteUrl } from '@/lib/server/emailUrl'
 import { splitDeduction } from '@/lib/creditLedger'
+import { insertTicketPurchase } from '@/lib/server/ticketTiers'
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY!
@@ -206,10 +207,11 @@ async function handleTicketPurchase(session: Stripe.Checkout.Session): Promise<N
     userId = profile?.id || null
   }
 
-  // Insert ticket_purchases record
-  const { data: insertedPurchase } = await serviceClient
-    .from('ticket_purchases')
-    .insert({
+  // Insert ticket_purchases record, tagged with the ticket type that was bought.
+  const ticketName = session.metadata?.ticketName || null
+  const { id: insertedPurchaseId, error: purchaseInsertError } = await insertTicketPurchase(
+    serviceClient,
+    {
       event_id: eventId,
       stripe_session_id: stripeSessionId,
       stripe_payment_intent: paymentIntentId,
@@ -222,9 +224,13 @@ async function handleTicketPurchase(session: Stripe.Checkout.Session): Promise<N
       credits_applied_cents: creditsAppliedCents,
       currency: session.currency || 'cad',
       status: 'completed',
-    })
-    .select('id')
-    .maybeSingle()
+    },
+    ticketId ? { id: ticketId, name: ticketName } : null,
+  )
+  if (purchaseInsertError) {
+    console.error('Failed to record paid ticket purchase for session', stripeSessionId, purchaseInsertError)
+  }
+  const insertedPurchase = insertedPurchaseId ? { id: insertedPurchaseId } : null
 
   // Debit the credits the buyer chose to apply toward this purchase. This only happens now
   // (payment confirmed) rather than at checkout creation, so abandoned Stripe sessions never
@@ -299,6 +305,7 @@ async function handleTicketPurchase(session: Stripe.Checkout.Session): Promise<N
         quantity,
         unitPriceCents,
         totalCents,
+        ticketName,
         eventUrl: `${origin}/events/${eventId}`,
       })
       await sendEmail({

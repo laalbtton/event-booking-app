@@ -10,6 +10,7 @@ import { isWithinSharePosterSignupWindow, notifyUserToSharePoster } from '@/lib/
 import { isFreeBookedShowRsvp, type FreeRsvpIntent } from '@/lib/freeEventRsvp'
 import { getPerformerCreditsRequiredNow, isEarlyRegistrationFree } from '@/lib/earlyRegistrationFree'
 import { sumConfirmedAudienceSpots } from '@/lib/bookingPartySize'
+import { normalizeTicketTiers, singleTicketView } from '@/lib/ticketTiers'
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
 const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY
@@ -268,11 +269,12 @@ export async function POST(request: NextRequest) {
     }
 
     if (event.event_type === 'booked_show') {
-      const { data: ticketRow } = await supabase
+      // An event can have several ticket types; a free RSVP is only allowed when it has none.
+      const { data: ticketRows } = await supabase
         .from('event_tickets')
-        .select('price_cents')
+        .select('*')
         .eq('event_id', event.id)
-        .maybeSingle()
+      const ticketRow = singleTicketView(normalizeTicketTiers(ticketRows as Record<string, unknown>[] | null))
       const allowFreeGoing = isFreeBookedShowRsvp(event, ticketRow)
       if (allowFreeGoing || freeRsvpIntent === 'interested') {
         return handleFreeBookedShowRsvp({

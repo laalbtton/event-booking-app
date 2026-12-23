@@ -532,10 +532,11 @@ export async function applySeriesUpdate(
 
   if (scope === 'this') {
     // For a single-event update, apply the full patch (slug etc. are fine for one event)
-    await db
+    const { error } = await db
       .from('events')
       .update({ ...patch, series_overridden: true, updated_at: new Date().toISOString() })
       .eq('id', eventId)
+    if (error) throw new Error(error.message)
   } else {
     // Build the series template patch (template fields only)
     const seriesPatch: Record<string, unknown> = {}
@@ -558,24 +559,30 @@ export async function applySeriesUpdate(
     delete bulkEventPatch.start_time_local
 
     if (Object.keys(seriesPatch).length > 0) {
-      await db.from('event_series').update({ ...seriesPatch, updated_at: new Date().toISOString() }).eq('id', seriesId)
+      const { error } = await db
+        .from('event_series')
+        .update({ ...seriesPatch, updated_at: new Date().toISOString() })
+        .eq('id', seriesId)
+      if (error) throw new Error(error.message)
     }
 
     if (scope === 'all') {
       if (Object.keys(bulkEventPatch).length > 1) { // > 1 because updated_at is always present
-        await db
+        const { error } = await db
           .from('events')
           .update(bulkEventPatch)
           .eq('series_id', seriesId)
           .eq('series_overridden', false)
+        if (error) throw new Error(error.message)
       }
     } else if (Object.keys(bulkEventPatch).length > 1) {
-      await db
+      const { error } = await db
         .from('events')
         .update(bulkEventPatch)
         .eq('series_id', seriesId)
         .eq('series_overridden', false)
         .gte('series_occurrence_number', occurrenceNumber)
+      if (error) throw new Error(error.message)
     }
   }
 

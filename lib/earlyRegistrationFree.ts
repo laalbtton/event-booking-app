@@ -70,3 +70,29 @@ export function earlyRegistrationFreePayload(input: {
     early_registration_free_days: days,
   }
 }
+
+export function earlyRegistrationFreeFormValues(event: {
+  event_type?: string | null
+  early_registration_free_enabled?: boolean | null
+  early_registration_free_days?: number | null
+}): { early_registration_free_enabled: boolean; early_registration_free_days: string } {
+  const enabled =
+    event.event_type !== 'booked_show' && Boolean(event.early_registration_free_enabled)
+  const parsed = Number(event.early_registration_free_days)
+  return {
+    early_registration_free_enabled: enabled,
+    early_registration_free_days: Number.isFinite(parsed) && parsed >= 1 ? String(parsed) : '4',
+  }
+}
+
+export function describeEarlyRegistrationSaveError(error: { message?: string; code?: string } | null | undefined): string | null {
+  const message = String(error?.message || '')
+  const code = String(error?.code || '')
+  if (
+    message.includes('early_registration_free') ||
+    (code === 'PGRST204' && message.includes('early_registration'))
+  ) {
+    return 'Early-registration fields are missing in the database. Run sql/early_registration_free_migration.sql in Supabase, then try again.'
+  }
+  return null
+}

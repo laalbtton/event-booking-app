@@ -8,6 +8,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getUserFromAuthHeader } from '@/lib/server/supabaseAdmin'
 import { generateOccurrences, syncArtTypesForEvents, type VarietyArtTypeInput } from '@/lib/server/eventSeries'
+import { userHasUnlimitedEventCreation } from '@/lib/server/eventCreationAccess'
 
 export async function POST(req: NextRequest) {
   const authHeader = req.headers.get('authorization')
@@ -19,6 +20,16 @@ export async function POST(req: NextRequest) {
 
   if (!supabase) {
     return NextResponse.json({ error: 'Server configuration error' }, { status: 500 })
+  }
+
+  // A series creates many events in one request, so it is limited to accounts
+  // that have no cap on events (creators, admins, community organisers).
+  // Everyone else creates events one at a time, up to their limit.
+  if (!(await userHasUnlimitedEventCreation(supabase, user.id))) {
+    return NextResponse.json(
+      { error: 'Recurring events are available to event creators. Apply to become an event creator to use them.' },
+      { status: 403 },
+    )
   }
 
   const body = await req.json()

@@ -1,8 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
-import { sendEmail, getTicketRefundEmail } from '@/lib/email'
-import { formatDateTimeEastern } from '@/lib/dateUtils'
-import { getSiteUrl } from '@/lib/server/emailUrl'
+import { refundTicketPurchaseAsCredits } from '@/lib/server/ticketRefunds'
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
 const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY
@@ -49,7 +47,8 @@ export async function POST(request: NextRequest) {
 
     const { data: purchase, error: purchaseError } = await supabase
       .from('ticket_purchases')
-      .select('id, user_id, event_id, quantity, total_cents, status, buyer_name, buyer_email')
+      // `*` so the ticket type tag is included once that column exists, without failing before it does.
+      .select('*')
       .eq('id', purchaseId)
       .single()
 
@@ -87,101 +86,41 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    // Always refund the full ticket value as app credits — regardless of whether the
-    // buyer originally paid by card or applied existing credits at checkout.
-    const creditsToRefund = Math.round((purchase.total_cents as number) / 100)
-
-    const { error: cancelError } = await supabase
-      .from('ticket_purchases')
-      .update({ status: 'refunded', refunded_at: now.toISOString(), updated_at: now.toISOString() })
-      .eq('id', purchase.id)
-      .eq('status', 'completed')
-
-    if (cancelError) {
-      // Local/dev DB may not have `refunded_at` yet.
-      if (cancelError.code === '42703' || cancelError.message?.includes('refunded_at')) {
-        const fallback = await supabase
-          .from('ticket_purchases')
-          .update({ status: 'refunded', updated_at: now.toISOString() })
-          .eq('id', purchase.id)
-          .eq('status', 'completed')
-        if (fallback.error) {
-          return NextResponse.json({ error: fallback.error.message }, { status: 500 })
-        }
-      } else {
-        return NextResponse.json({ error: cancelError.message }, { status: 500 })
-      }
-    }
-
-    // Release the tickets back into inventory for other buyers.
-    const { data: ticketRow } = await supabase
-      .from('event_tickets')
-      .select('id, sold')
-      .eq('event_id', purchase.event_id)
-      .maybeSingle()
-
-    if (ticketRow) {
-      await supabase
-        .from('event_tickets')
-        .update({ sold: Math.max(0, Number(ticketRow.sold || 0) - Number(purchase.quantity || 0)) })
-        .eq('id', ticketRow.id as string)
-    }
-
-    const { data: profile, error: profileError } = await supabase
-      .from('profiles')
-      .select('credits, credits_purchased, email, full_name')
-      .eq('id', authData.user.id)
-      .single()
-
-    if (profileError || !profile) {
-      return NextResponse.json({ error: profileError?.message || 'Profile not found' }, { status: 500 })
-    }
-
-    const newBalance = Number(profile.credits || 0) + creditsToRefund
-    const { error: creditError } = await supabase
-      .from('profiles')
-      .update({
-        credits: newBalance,
-        credits_purchased: Number(profile.credits_purchased || 0) + creditsToRefund,
-        updated_at: now.toISOString(),
-      })
-      .eq('id', authData.user.id)
-
-    if (creditError) {
-      return NextResponse.json({ error: creditError.message }, { status: 500 })
-    }
-
-    await supabase.from('credit_transactions').insert({
-      user_id: authData.user.id,
-      amount: creditsToRefund,
-      transaction_type: 'ticket_refund',
-      reference_id: purchase.id,
-      notes: `Refund for cancelled tickets: ${event.title}`,
-    })
-
-    const recipientEmail = profile.email || purchase.buyer_email
-    if (recipientEmail) {
-      const venueName = (event.venues as any)?.name as string | null
-      const eventDateFormatted = event.date ? formatDateTimeEastern(event.date as string) : 'TBA'
-      const html = getTicketRefundEmail({
-        buyerName: profile.full_name || purchase.buyer_name || 'there',
-        eventTitle: event.title as string,
-        eventDate: eventDateFormatted,
-        venueName,
+    // Refund the full ticket value as app credits, release the tickets back to
+    // the ticket type they came from, and email the buyer.
+    const refund = await refundTicketPurchaseAsCredits(
+      supabase,
+      {
+        id: purchase.id as string,
+        user_id: purchase.user_id as string,
+        event_id: purchase.event_id as string,
         quantity: Number(purchase.quantity || 0),
-        totalCents: Number(purchase.total_cents || 0),
-        creditsRefunded: creditsToRefund,
-        newCreditBalance: newBalance,
-        eventUrl: `${getSiteUrl()}/events/${purchase.event_id}`,
-      })
-      await sendEmail({
-        to: recipientEmail,
-        subject: `Your tickets for ${event.title} were cancelled`,
-        html,
-      })
+        total_cents: Number(purchase.total_cents || 0),
+        buyer_name: (purchase.buyer_name as string | null) ?? null,
+        buyer_email: (purchase.buyer_email as string | null) ?? null,
+        ticket_id: ((purchase as Record<string, unknown>).ticket_id as string | null | undefined) ?? null,
+      },
+      {
+        id: event.id as string,
+        title: event.title as string,
+        date: (event.date as string | null) ?? null,
+        venueName: ((event.venues as any)?.name as string | null) ?? null,
+      },
+      {
+        notes: `Refund for cancelled tickets: ${event.title}`,
+        emailSubject: `Your tickets for ${event.title} were cancelled`,
+      },
+    )
+
+    if (!refund.ok) {
+      return NextResponse.json({ error: refund.error }, { status: 500 })
     }
 
-    return NextResponse.json({ success: true, creditsRefunded: creditsToRefund, newCreditBalance: newBalance })
+    return NextResponse.json({
+      success: true,
+      creditsRefunded: refund.creditsRefunded,
+      newCreditBalance: refund.newCreditBalance,
+    })
   } catch (error: any) {
     console.error('Error cancelling ticket purchase:', error)
     return NextResponse.json({ error: error.message || 'Internal server error' }, { status: 500 })

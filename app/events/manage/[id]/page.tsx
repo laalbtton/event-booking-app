@@ -38,6 +38,7 @@ import { MAX_CAPTION_CHARS } from '@/lib/posterCaption'
 import { savePosterUpdate, uploadPosterImage, validatePosterFile } from '@/lib/posterUpload'
 import { toast } from 'sonner'
 import { CancelEventDialog, type SeriesCancelScope } from '@/components/CancelEventDialog'
+import { TicketSalesCard } from '@/components/events/TicketSalesCard'
 
 type Venue = { id: string; name: string; address: string }
 
@@ -364,6 +365,16 @@ export default function EventManageDetailPage() {
           ? `${cancelledEvents} events cancelled and refunds processed.`
           : 'Event cancelled and refunds processed.'
       )
+      const manualRefunds = Number(data.ticketOrdersNeedingManualRefund || 0)
+      if (manualRefunds > 0) {
+        // Guest orders have no account to receive credits, so someone has to refund them.
+        toast.warning(
+          `${manualRefunds} ticket order${manualRefunds === 1 ? ' was' : 's were'} not refunded automatically and need a manual refund. Open the event to see which.`,
+          { duration: 12000 },
+        )
+      }
+      // `Event` in this file is the app's event type, so the DOM class is reached through `window`.
+      window.dispatchEvent(new window.Event('own-events-changed'))
       setShowCancelDialog(false)
       router.push('/events/manage')
     } catch (error: any) {
@@ -512,6 +523,11 @@ export default function EventManageDetailPage() {
             )}
           </CardContent>
         </Card>
+
+        {/* Sales only exist for tickets sold in the app, not for ones sold on another site. */}
+        {(event as any).tickets_enabled && !(event as any).external_event && (
+          <TicketSalesCard eventId={event.id} canEdit={isUpcoming && event.status !== 'cancelled'} />
+        )}
 
         <Card>
           <CardHeader>

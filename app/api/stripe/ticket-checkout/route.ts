@@ -5,6 +5,9 @@ import { splitDeduction } from '@/lib/creditLedger'
 import { sendEmail, getTicketPurchaseEmail } from '@/lib/email'
 import { formatDateTimeEastern } from '@/lib/dateUtils'
 import { getSiteUrl } from '@/lib/server/emailUrl'
+import { MAX_TICKETS_PER_ORDER, selectTicketTierForCheckout } from '@/lib/ticketTiers'
+import { loadEventTicketTiers } from '@/lib/ticketTiersStore'
+import { adjustTicketTierSold, insertTicketPurchase } from '@/lib/server/ticketTiers'
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY!
@@ -12,8 +15,10 @@ const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY!
 export async function POST(request: Request) {
   try {
     const body = await request.json()
-    const { eventId, quantity = 1, userId, email, useCredits } = body as {
+    const { eventId, ticketId, quantity = 1, userId, email, useCredits } = body as {
       eventId: string
+      /** Which ticket type to buy. Optional: events with one ticket type do not need it. */
+      ticketId?: string | null
       quantity: number
       userId?: string | null
       email?: string | null
@@ -24,7 +29,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'eventId is required' }, { status: 400 })
     }
 
-    const qty = Math.max(1, Math.min(10, Math.floor(Number(quantity))))
+    const qty = Math.max(1, Math.min(MAX_TICKETS_PER_ORDER, Math.floor(Number(quantity))))
     if (!Number.isFinite(qty)) {
       return NextResponse.json({ error: 'Invalid quantity' }, { status: 400 })
     }
@@ -72,28 +77,26 @@ export async function POST(request: Request) {
       }
     }
 
-    // Load ticket tier
-    const { data: ticket, error: ticketError } = await serviceClient
-      .from('event_tickets')
-      .select('id, name, price_cents, quantity, sold')
-      .eq('event_id', eventId)
-      .maybeSingle()
-
-    if (ticketError || !ticket) {
+    // Load the event's ticket types and pick the one being bought. Stock, the
+    // sales window, the pause switch and the per-order limit are all checked
+    // against that one type.
+    let tiers
+    try {
+      tiers = await loadEventTicketTiers(serviceClient, eventId)
+    } catch (tierError) {
+      console.error('Failed to load ticket types:', tierError)
       return NextResponse.json({ error: 'Ticket information not found for this event' }, { status: 404 })
     }
 
-    const available = (ticket.quantity as number) - (ticket.sold as number)
-    if (available <= 0) {
-      return NextResponse.json({ error: 'Tickets are sold out' }, { status: 400 })
+    const selection = selectTicketTierForCheckout(tiers, ticketId || null, qty)
+    if (!selection.ok) {
+      return NextResponse.json({ error: selection.error }, { status: selection.status })
     }
-    if (qty > available) {
-      return NextResponse.json({ error: `Only ${available} ticket${available !== 1 ? 's' : ''} remaining` }, { status: 400 })
-    }
+    const ticket = selection.tier
 
     const origin = request.headers.get('origin') || 'https://localhost:3000'
     const venueName = (event.venues as any)?.name as string | null
-    const unitPriceCents = ticket.price_cents as number
+    const unitPriceCents = ticket.price_cents
     const totalCents = unitPriceCents * qty
 
     // Resolve a trustworthy email for a logged-in buyer so the webhook can
@@ -138,9 +141,9 @@ export async function POST(request: Request) {
         )
       }
 
-      const { data: purchase, error: purchaseError } = await serviceClient
-        .from('ticket_purchases')
-        .insert({
+      const { id: freePurchaseId, error: purchaseError } = await insertTicketPurchase(
+        serviceClient,
+        {
           event_id: eventId,
           stripe_session_id: null,
           stripe_payment_intent: null,
@@ -153,19 +156,17 @@ export async function POST(request: Request) {
           credits_applied_cents: 0,
           currency: 'cad',
           status: 'completed',
-        })
-        .select('id')
-        .maybeSingle()
+        },
+        ticket,
+      )
+      const purchase = freePurchaseId ? { id: freePurchaseId } : null
 
       if (purchaseError) {
         console.error('Failed to record free ticket:', purchaseError)
         return NextResponse.json({ error: 'Failed to claim free ticket' }, { status: 500 })
       }
 
-      await serviceClient
-        .from('event_tickets')
-        .update({ sold: (ticket.sold as number) + qty })
-        .eq('id', ticket.id as string)
+      await adjustTicketTierSold(serviceClient, ticket.id, qty)
 
       await serviceClient
         .from('bookings')
@@ -199,13 +200,13 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: 'Failed to apply credits' }, { status: 500 })
       }
 
-      const { data: purchase, error: purchaseError } = await serviceClient
-        .from('ticket_purchases')
-        .insert({
+      const { id: creditPurchaseId, error: purchaseError } = await insertTicketPurchase(
+        serviceClient,
+        {
           event_id: eventId,
           stripe_session_id: null,
           stripe_payment_intent: null,
-          user_id: userId,
+          user_id: userId!,
           buyer_name: buyerProfile!.full_name || null,
           buyer_email: buyerProfile!.email || prefillEmail,
           quantity: qty,
@@ -214,9 +215,10 @@ export async function POST(request: Request) {
           credits_applied_cents: creditsAppliedCents,
           currency: 'cad',
           status: 'completed',
-        })
-        .select('id')
-        .maybeSingle()
+        },
+        ticket,
+      )
+      const purchase = creditPurchaseId ? { id: creditPurchaseId } : null
 
       if (purchaseError) {
         // Roll back the credit deduction so the buyer isn't charged credits for nothing.
@@ -233,10 +235,7 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: 'Failed to record ticket purchase' }, { status: 500 })
       }
 
-      await serviceClient
-        .from('event_tickets')
-        .update({ sold: (ticket.sold as number) + qty })
-        .eq('id', ticket.id as string)
+      await adjustTicketTierSold(serviceClient, ticket.id, qty)
 
       await serviceClient.from('credit_transactions').insert({
         user_id: userId,
@@ -258,6 +257,7 @@ export async function POST(request: Request) {
           unitPriceCents,
           totalCents,
           creditsAppliedCents,
+          ticketName: ticket.name,
           eventUrl: `${getSiteUrl()}/events/${eventId}`,
         })
         await sendEmail({
@@ -304,7 +304,8 @@ export async function POST(request: Request) {
       metadata: {
         ticketType: 'event_ticket',
         eventId,
-        ticketId: ticket.id as string,
+        ticketId: ticket.id,
+        ticketName: ticket.name.slice(0, 200),
         quantity: qty.toString(),
         unitPriceCents: unitPriceCents.toString(),
         totalCents: totalCents.toString(),

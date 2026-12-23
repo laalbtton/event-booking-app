@@ -10,6 +10,7 @@ import {
   type AttendedCountEvent,
 } from '@/lib/attendedCount'
 import { sumAudienceSpots } from '@/lib/bookingPartySize'
+import { groupTicketTiersByEvent, normalizeTicketTiers, singleTicketView } from '@/lib/ticketTiers'
 
 type EventRow = {
   id: string
@@ -206,6 +207,19 @@ function inferCityRegionFromLocation(location: string | null): { city: string; r
 const EVENT_SELECT =
   'id, slug, title, description, date, end_time, status, tickets_enabled, external_event, external_ticket_url, credits_required, audience_deposit_credits, location, venue_id, host_user_id, created_at, updated_at, poster_url, event_type, open_mic_type, series_id'
 
+/**
+ * One price / availability summary per event. An event can sell several ticket
+ * types; public listings show the cheapest paid price and the combined stock.
+ */
+function buildTicketByEvent(rows: Record<string, unknown>[] | null): Map<string, TicketRow> {
+  const byEvent = new Map<string, TicketRow>()
+  for (const [eventId, tiers] of Object.entries(groupTicketTiersByEvent(rows))) {
+    const view = singleTicketView(tiers)
+    if (view) byEvent.set(eventId, view)
+  }
+  return byEvent
+}
+
 /** Ticketed events are never advertised as free just because the ticket row failed to load. */
 function computePublicIsFree(ticketsEnabled: boolean, ticket: { price_cents?: number | null } | null): boolean {
   if (!ticketsEnabled) return true
@@ -270,13 +284,9 @@ export async function getPublicEventByIdentifier(identifier: string): Promise<Pu
       .eq('event_id', eventData.id)
       .in('status', ['confirmed', 'waitlist'])
       .order('booked_at', { ascending: true }),
+    // Every ticket type for the event; collapsed to one price / availability below.
     eventData.tickets_enabled
-      ? supabase
-          .from('event_tickets')
-          .select('price_cents, quantity, sold')
-          .eq('event_id', eventData.id)
-          .limit(1)
-          .maybeSingle<TicketRow>()
+      ? supabase.from('event_tickets').select('*').eq('event_id', eventData.id)
       : Promise.resolve({ data: null, error: null }),
     supabase
       .from('event_art_types')
@@ -332,7 +342,9 @@ export async function getPublicEventByIdentifier(identifier: string): Promise<Pu
 
   const spotsConfirmed = performerLineup.filter((p) => p.status === 'confirmed').length
 
-  const ticket = ticketRes.data || null
+  const ticket: TicketRow | null = singleTicketView(
+    normalizeTicketTiers(ticketRes.data as Record<string, unknown>[] | null),
+  )
   const isFree = computePublicIsFree(!!eventData.tickets_enabled, ticket)
   const soldOut = !!ticket && Number(ticket.sold || 0) >= Number(ticket.quantity || 0) && Number(ticket.quantity || 0) > 0
   const redeemableCredits = Math.max(0, Number(eventData.audience_deposit_credits || 0))
@@ -451,7 +463,7 @@ export async function listPublicEvents(
       .order('booked_at', { ascending: true }),
     supabase
       .from('event_tickets')
-      .select('event_id, price_cents, quantity, sold')
+      .select('*')
       .in('event_id', eventIds),
     supabase
       .from('event_art_types')
@@ -473,10 +485,7 @@ export async function listPublicEvents(
     bookingsByEvent.set(b.event_id, arr)
   }
 
-  const ticketByEvent = new Map<string, any>()
-  for (const t of (ticketsRes.data as any[]) || []) {
-    if (!ticketByEvent.has(t.event_id)) ticketByEvent.set(t.event_id, t)
-  }
+  const ticketByEvent = buildTicketByEvent(ticketsRes.data as Record<string, unknown>[] | null)
 
   const artTypesByEvent = new Map<string, Map<string, string>>()
   for (const at of (artTypesRes.data as any[]) || []) {
@@ -600,7 +609,7 @@ export async function fetchEventsByIds(eventIds: string[]): Promise<PublicEventD
       .in('event_id', eventIds)
       .in('status', ['confirmed', 'waitlist'])
       .order('booked_at', { ascending: true }),
-    supabase.from('event_tickets').select('event_id, price_cents, quantity, sold').in('event_id', eventIds),
+    supabase.from('event_tickets').select('*').in('event_id', eventIds),
     supabase.from('event_art_types').select('id, event_id, art_type_name').in('event_id', eventIds),
     supabase
       .from('event_communities')
@@ -615,10 +624,7 @@ export async function fetchEventsByIds(eventIds: string[]): Promise<PublicEventD
     const arr = bookingsByEvent.get(b.event_id) || []
     arr.push(b); bookingsByEvent.set(b.event_id, arr)
   }
-  const ticketByEvent = new Map<string, any>()
-  for (const t of (ticketsRes.data as any[]) || []) {
-    if (!ticketByEvent.has(t.event_id)) ticketByEvent.set(t.event_id, t)
-  }
+  const ticketByEvent = buildTicketByEvent(ticketsRes.data as Record<string, unknown>[] | null)
   const artTypesByEvent = new Map<string, Map<string, string>>()
   for (const at of (artTypesRes.data as any[]) || []) {
     const m = artTypesByEvent.get(at.event_id) || new Map<string, string>()

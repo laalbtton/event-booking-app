@@ -21,7 +21,13 @@ import { savePosterUpdate, uploadPosterImage, validatePosterFile } from '@/lib/p
 import { toast } from 'sonner'
 import RecurrencePicker, { type RecurrenceConfig } from '@/components/RecurrencePicker'
 import { EarlyRegistrationFreeFields } from '@/components/EarlyRegistrationFreeFields'
-import { earlyRegistrationFreePayload } from '@/lib/earlyRegistrationFree'
+import {
+  describeEarlyRegistrationSaveError,
+  earlyRegistrationFreeFormValues,
+  earlyRegistrationFreePayload,
+} from '@/lib/earlyRegistrationFree'
+import { normalizeTicketTiers } from '@/lib/ticketTiers'
+import { saveSingleTicketForEvent } from '@/lib/ticketTiersStore'
 
 type Venue = {
   id: string
@@ -544,72 +550,90 @@ export default function AdminEventsPage() {
   }
 
   async function handleEditEvent(event: Event) {
-    setEditingEvent(event)
+    const { data: freshEvent, error: freshError } = await supabase
+      .from('events')
+      .select('*')
+      .eq('id', event.id)
+      .single()
+    if (freshError) {
+      const migrationError = describeEarlyRegistrationSaveError(freshError)
+      if (migrationError) toast.error(migrationError)
+    }
+    const source = (freshEvent || event) as Event
+    if (freshEvent && !('early_registration_free_enabled' in freshEvent)) {
+      toast.error(
+        'Early-registration fields are missing in the database. Run sql/early_registration_free_migration.sql in Supabase.'
+      )
+    }
+
+    setEditingEvent(source)
     // Convert ISO date to datetime-local format
-    const eventDate = new Date(event.date)
+    const eventDate = new Date(source.date)
     const localDateTime = toLocalDateTimeString(eventDate)
     
-    const regOpensAt = event.registration_opens_at
-      ? toLocalDateTimeString(new Date(event.registration_opens_at))
+    const regOpensAt = source.registration_opens_at
+      ? toLocalDateTimeString(new Date(source.registration_opens_at))
       : ''
 
-    const endTimeValue = (event as any).end_time
-      ? toLocalDateTimeString(new Date((event as any).end_time))
+    const endTimeValue = (source as any).end_time
+      ? toLocalDateTimeString(new Date((source as any).end_time))
       : computeEndTime(localDateTime, 120)
     const durationMinutes = computeDurationMinutes(localDateTime, endTimeValue) || 120
 
     // Load venue_id if it exists
     let venueId = ''
-    if ((event as any).venue_id) {
-      venueId = (event as any).venue_id
+    if ((source as any).venue_id) {
+      venueId = (source as any).venue_id
     }
 
-    const { data: ticketData } = await supabase
+    // Events can have several ticket types; this form shows the first one.
+    const { data: ticketRows } = await supabase
       .from('event_tickets')
-      .select('price_cents, quantity')
-      .eq('event_id', event.id)
-      .maybeSingle()
+      .select('*')
+      .eq('event_id', source.id)
+    const ticketData = normalizeTicketTiers(ticketRows as Record<string, unknown>[] | null)[0] || null
 
     const { data: artTypeData } = await supabase
       .from('event_art_types')
       .select('id, art_type_name, slot_capacity')
-      .eq('event_id', event.id)
+      .eq('event_id', source.id)
       .order('created_at', { ascending: true })
 
+    const earlyRegistration = earlyRegistrationFreeFormValues(source)
+
       setFormData({
-      title: event.title,
-      description: event.description || '',
-      theme: event.theme || '',
-      rating: (event as any).rating || '18+',
-      event_type: (event as any).event_type || 'open_mic',
-      open_mic_type: (event as any).open_mic_type || 'comedy_open_mic',
-      variety_use_max_attendees: !!(event as any).variety_use_max_attendees,
-      is_multilingual: !!(event as any).is_multilingual,
-      languages: Array.isArray((event as any).languages) && (event as any).languages.length > 0
-        ? (event as any).languages
+      title: source.title,
+      description: source.description || '',
+      theme: source.theme || '',
+      rating: (source as any).rating || '18+',
+      event_type: (source as any).event_type || 'open_mic',
+      open_mic_type: (source as any).open_mic_type || 'comedy_open_mic',
+      variety_use_max_attendees: !!(source as any).variety_use_max_attendees,
+      is_multilingual: !!(source as any).is_multilingual,
+      languages: Array.isArray((source as any).languages) && (source as any).languages.length > 0
+        ? (source as any).languages
         : ['English'],
-      tickets_enabled: !!(event as any).tickets_enabled,
-      external_event: !!(event as any).external_event,
-      external_ticket_url: (event as any).external_ticket_url || '',
+      tickets_enabled: !!(source as any).tickets_enabled,
+      external_event: !!(source as any).external_event,
+      external_ticket_url: (source as any).external_ticket_url || '',
       ticket_price: ticketData ? (ticketData.price_cents / 100).toFixed(2) : '',
       ticket_quantity: ticketData ? ticketData.quantity.toString() : '',
       date: localDateTime,
       end_time: endTimeValue,
       duration_hours: minutesToHoursString(durationMinutes),
       venue_id: venueId,
-      credits_required: event.credits_required.toString(),
-      early_registration_free_enabled: !!event.early_registration_free_enabled,
-      early_registration_free_days: String(event.early_registration_free_days || 4),
-      audience_capacity: ((event as any).audience_capacity ?? 15).toString(),
-      tickets_redeemable_credits_enabled: Number((event as any).audience_deposit_credits || 0) > 0,
-      tickets_redeemable_credits_amount: (((event as any).audience_deposit_credits ?? 5) || 5).toString(),
-      food_coupon_enabled: !!(event as any).food_coupon_enabled,
-      spot_fee_credits: ((event as any).spot_fee_credits ?? 5).toString(),
-      food_coupon_value_cents: ((event as any).food_coupon_value_cents ?? 500).toString(),
-      food_coupon_expires_hours: ((event as any).food_coupon_expires_hours ?? 24).toString(),
-      max_attendees: event.max_attendees ? event.max_attendees.toString() : '',
-      cancellation_hours: event.cancellation_hours.toString(),
-      open_registration_now: !event.registration_opens_at,
+      credits_required: source.credits_required.toString(),
+      ...earlyRegistration,
+      audience_capacity: ((source as any).audience_capacity ?? 15).toString(),
+      tickets_redeemable_credits_enabled: Number((source as any).audience_deposit_credits || 0) > 0,
+      tickets_redeemable_credits_amount: (((source as any).audience_deposit_credits ?? 5) || 5).toString(),
+      food_coupon_enabled: !!(source as any).food_coupon_enabled,
+      spot_fee_credits: ((source as any).spot_fee_credits ?? 5).toString(),
+      food_coupon_value_cents: ((source as any).food_coupon_value_cents ?? 500).toString(),
+      food_coupon_expires_hours: ((source as any).food_coupon_expires_hours ?? 24).toString(),
+      max_attendees: source.max_attendees ? source.max_attendees.toString() : '',
+      cancellation_hours: source.cancellation_hours.toString(),
+      open_registration_now: !source.registration_opens_at,
       registration_opens_at: regOpensAt
     })
     setVarietyArtTypes(
@@ -672,6 +696,11 @@ export default function AdminEventsPage() {
       const isBookedShow = formData.event_type === 'booked_show'
       const isTicketed = formData.tickets_enabled
       const normalizedLanguages = normalizeLanguages()
+      const earlyRegistration = earlyRegistrationFreePayload({
+        eventType: formData.event_type,
+        enabled: formData.early_registration_free_enabled,
+        days: formData.early_registration_free_days,
+      })
       const eventData = {
         title: formData.title,
         description: formData.description,
@@ -694,11 +723,7 @@ export default function AdminEventsPage() {
         end_time: endTimeIso,
         location: locationValue,
         credits_required: isBookedShow ? 0 : parseInt(formData.credits_required),
-        ...earlyRegistrationFreePayload({
-          eventType: formData.event_type,
-          enabled: formData.early_registration_free_enabled,
-          days: formData.early_registration_free_days,
-        }),
+        ...earlyRegistration,
         audience_capacity: isTicketed ? parseInt(formData.audience_capacity || '15') : 0,
         audience_deposit_credits: isTicketed && formData.tickets_redeemable_credits_enabled
           ? parseInt(formData.tickets_redeemable_credits_amount || '5')
@@ -725,7 +750,15 @@ export default function AdminEventsPage() {
 
       if (error) {
         console.error('Error updating event:', error)
-        throw error
+        throw new Error(describeEarlyRegistrationSaveError(error) || error.message)
+      }
+
+      const { error: earlyError } = await supabase
+        .from('events')
+        .update(earlyRegistration)
+        .eq('id', editingEvent.id)
+      if (earlyError) {
+        throw new Error(describeEarlyRegistrationSaveError(earlyError) || earlyError.message)
       }
 
       const artTypeError = await saveEventArtTypes(editingEvent.id)
@@ -736,18 +769,14 @@ export default function AdminEventsPage() {
       if (formData.tickets_enabled && !formData.external_event) {
         const ticketPrice = Math.round(parseFloat(formData.ticket_price) * 100)
         const ticketQuantity = parseInt(formData.ticket_quantity)
-        const { error: ticketError } = await supabase.from('event_tickets').upsert(
-          {
-            event_id: editingEvent.id,
-            name: 'General Admission',
-            price_cents: ticketPrice,
-            quantity: ticketQuantity,
-          },
-          { onConflict: 'event_id' }
-        )
-        if (ticketError) {
-          console.error('Error saving ticket price:', ticketError)
-          throw ticketError
+        // This form edits one ticket. Events can now have several ticket types
+        // (set up in Manage Events); those are left untouched here.
+        const ticketSave = await saveSingleTicketForEvent(supabase, editingEvent.id, {
+          price_cents: ticketPrice,
+          quantity: ticketQuantity,
+        })
+        if (ticketSave.skippedBecauseMultiple) {
+          toast.info('This event has several ticket types. Edit them from Manage Events — they were not changed here.')
         }
       }
 
@@ -778,7 +807,7 @@ export default function AdminEventsPage() {
       loadEvents()
     } catch (error: any) {
       console.error('Full error:', error)
-      toast.error('Error: ' + error.message)
+      toast.error('Error: ' + (describeEarlyRegistrationSaveError(error) || error.message))
     } finally {
       setSubmitting(false)
     }
@@ -1458,11 +1487,11 @@ export default function AdminEventsPage() {
               enabled={formData.early_registration_free_enabled}
               days={formData.early_registration_free_days}
               onChange={({ enabled, days }) =>
-                setFormData({
-                  ...formData,
+                setFormData((prev) => ({
+                  ...prev,
                   early_registration_free_enabled: enabled,
                   early_registration_free_days: days,
-                })
+                }))
               }
             />
 
@@ -2090,11 +2119,11 @@ export default function AdminEventsPage() {
               enabled={formData.early_registration_free_enabled}
               days={formData.early_registration_free_days}
               onChange={({ enabled, days }) =>
-                setFormData({
-                  ...formData,
+                setFormData((prev) => ({
+                  ...prev,
                   early_registration_free_enabled: enabled,
                   early_registration_free_days: days,
-                })
+                }))
               }
             />
 
